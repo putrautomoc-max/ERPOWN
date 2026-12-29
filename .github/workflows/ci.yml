@@ -1,10 +1,8 @@
 name: ERPOWN CI
 on:
   pull_request:
-  push:
-    branches: [main, rusterp-foundation]
 concurrency:
-  group: erpown-ci-${{ github.ref }}
+  group: erpown-ci
   cancel-in-progress: true
 permissions:
   contents: read
