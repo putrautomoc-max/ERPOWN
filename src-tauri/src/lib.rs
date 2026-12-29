@@ -1,5 +1,5 @@
 use chrono::NaiveDate;
-use rusqlite::{params, Connection, OptionalExtension, Transaction};
+use rusqlite::{params, Connection, Transaction};
 use serde::Serialize;
 use std::{fs, path::PathBuf};
 use tauri::Manager;
@@ -149,7 +149,7 @@ fn get_trial_balance(app:tauri::AppHandle,start_date:String,end_date:String)->Ap
 #[tauri::command]
 fn get_balance_sheet(app:tauri::AppHandle,end_date:String)->AppResult<Vec<ReportRow>>{
     let c=match connect(&app){Ok(v)=>v,Err(e)=>return err(e)};
-    report_rows(&c,"SELECT a.code,a.name,CASE WHEN a.normal_balance='DEBIT' THEN COALESCE(SUM(CASE WHEN je.id IS NOT NULL THEN jl.debit_idr-jl.credit_idr ELSE 0 END),0) ELSE COALESCE(SUM(CASE WHEN je.id IS NOT NULL THEN jl.credit_idr-jl.debit_idr ELSE 0 END),0) END FROM accounts a LEFT JOIN journal_lines jl ON jl.account_id=a.id LEFT JOIN journal_entries je ON je.id=jl.journal_entry_id AND je.status='POSTED' AND je.entry_date<=?1 WHERE a.company_id=1 AND a.is_group=0 AND a.account_type IN ('ASSET','LIABILITY','EQUITY') GROUP BY a.id ORDER BY a.code",[end_date]).map_err(|e|e.to_string())
+    report_rows(&c,"SELECT a.code,a.name,CASE WHEN a.normal_balance='DEBIT' THEN COALESCE(SUM(CASE WHEN je.id IS NOT NULL THEN jl.debit_idr-jl.credit_idr ELSE 0 END),0) ELSE COALESCE(SUM(CASE WHEN je.id IS NOT NULL THEN jl.credit_idr-jl.debit_idr ELSE 0 END),0) END FROM accounts a LEFT JOIN journal_lines jl ON jl.account_id=a.id LEFT JOIN journal_entries je ON je.id=jl.journal_entry_id AND je.status='POSTED' AND je.entry_date<=?1 WHERE a.company_id=1 AND a.is_group=0 AND a.account_type IN ('ASSET','LIABILITY','EQUITY') GROUP BY a.id ORDER BY a.code",params![end_date]).map_err(|e|e.to_string())
 }
 
 #[tauri::command]
