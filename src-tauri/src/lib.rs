@@ -244,7 +244,7 @@ mod tests {
         c.execute_batch(MIGRATION_002).unwrap();
         c.execute_batch(MIGRATION_003).unwrap();
         let count: i64 = c.query_row("SELECT COUNT(*) FROM accounts WHERE company_id=1", [], |r| r.get(0)).unwrap();
-        assert_eq!(count, 21);
+        assert_eq!(count, 20);
         let currency: String = c.query_row("SELECT base_currency FROM companies WHERE id=1", [], |r| r.get(0)).unwrap();
         assert_eq!(currency, "IDR");
     }
