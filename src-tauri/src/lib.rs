@@ -228,14 +228,14 @@ fn create_customer(app:tauri::AppHandle,name:String,email:Option<String>,phone:O
 
 #[derive(Serialize)]
 #[serde(rename_all="camelCase")]
-struct SalesInvoiceRow { id:i64, invoice_number:String, customer_name:String, invoice_date:String, due_date:Option<String>, total_idr:i64, status:String }
+struct SalesInvoiceRow { id:i64, invoice_number:String, customer_name:String, invoice_date:String, due_date:Option<String>, total_idr:i64, paid_idr:i64, status:String }
 
 #[tauri::command]
 fn list_sales_invoices(app:tauri::AppHandle,start_date:String,end_date:String)->AppResult<Vec<SalesInvoiceRow>>{
     if NaiveDate::parse_from_str(&start_date,"%Y-%m-%d").is_err()||NaiveDate::parse_from_str(&end_date,"%Y-%m-%d").is_err()||start_date>end_date{return Err("Rentang tanggal tidak valid.".into())}
     let c=match connect(&app){Ok(v)=>v,Err(e)=>return err(e)};
-    let mut s=match c.prepare("SELECT si.id,si.invoice_number,c.name,si.invoice_date,si.due_date,si.total_idr,si.status FROM sales_invoices si JOIN customers c ON c.id=si.customer_id WHERE si.company_id=1 AND si.invoice_date BETWEEN ?1 AND ?2 ORDER BY si.invoice_date DESC,si.id DESC LIMIT 500"){Ok(v)=>v,Err(e)=>return err(e.into())};
-    s.query_map(params![start_date,end_date],|r|Ok(SalesInvoiceRow{id:r.get(0)?,invoice_number:r.get(1)?,customer_name:r.get(2)?,invoice_date:r.get(3)?,due_date:r.get(4)?,total_idr:r.get(5)?,status:r.get(6)?})).and_then(|it|it.collect()).map_err(|e|e.to_string())
+    let mut s=match c.prepare("SELECT si.id,si.invoice_number,c.name,si.invoice_date,si.due_date,si.total_idr,COALESCE((SELECT SUM(p.amount_idr) FROM customer_payments p WHERE p.invoice_id=si.id),0),si.status FROM sales_invoices si JOIN customers c ON c.id=si.customer_id WHERE si.company_id=1 AND si.invoice_date BETWEEN ?1 AND ?2 ORDER BY si.invoice_date DESC,si.id DESC LIMIT 500"){Ok(v)=>v,Err(e)=>return err(e.into())};
+    s.query_map(params![start_date,end_date],|r|Ok(SalesInvoiceRow{id:r.get(0)?,invoice_number:r.get(1)?,customer_name:r.get(2)?,invoice_date:r.get(3)?,due_date:r.get(4)?,total_idr:r.get(5)?,paid_idr:r.get(6)?,status:r.get(7)?})).and_then(|it|it.collect()).map_err(|e|e.to_string())
 }
 
 #[tauri::command]
@@ -293,7 +293,8 @@ fn receive_customer_payment(app:tauri::AppHandle,invoice_id:i64,payment_date:Str
     if amount_idr<=0{return Err("Nominal pembayaran harus lebih besar dari nol.".into())}
     let mut c=match connect(&app){Ok(v)=>v,Err(e)=>return err(e)};
     let tx=match c.transaction(){Ok(v)=>v,Err(e)=>return err(e.into())};
-    let (total,paid,status,invoice_no):(i64,i64,String,String)=match tx.query_row("SELECT total_idr,paid_idr,status,invoice_number FROM sales_invoices WHERE id=?1 AND company_id=1",[invoice_id],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?))){Ok(v)=>v,Err(e)=>return err(e.into())};
+    let (total,status,invoice_no):(i64,String,String)=match tx.query_row("SELECT total_idr,status,invoice_number FROM sales_invoices WHERE id=?1 AND company_id=1",[invoice_id],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?))){Ok(v)=>v,Err(e)=>return err(e.into())};
+    let paid:i64=match tx.query_row("SELECT COALESCE(SUM(amount_idr),0) FROM customer_payments WHERE invoice_id=?1",[invoice_id],|r|r.get(0)){Ok(v)=>v,Err(e)=>return err(e.into())};
     if status!="POSTED"{return Err("Pembayaran hanya dapat diterima untuk faktur POSTED.".into())}
     let outstanding=total-paid;
     if amount_idr>outstanding{return Err(format!("Pembayaran melebihi sisa tagihan {}.",outstanding))}
@@ -312,7 +313,7 @@ fn receive_customer_payment(app:tauri::AppHandle,invoice_id:i64,payment_date:Str
     if let Err(e)=tx.execute("INSERT INTO customer_payments(company_id,payment_number,invoice_id,payment_date,amount_idr,payment_account_id,journal_entry_id,reference) VALUES(1,?1,?2,?3,?4,?5,?6,?7)",params![payment_no,invoice_id,payment_date,amount_idr,payment_account_id,journal_id,reference]){return err(e.into())}
     let new_paid=paid.checked_add(amount_idr).ok_or("Nominal pembayaran terlalu besar.")?;
     let new_status=if new_paid==total{"PAID"}else{"POSTED"};
-    if let Err(e)=tx.execute("UPDATE sales_invoices SET paid_idr=?1,status=?2 WHERE id=?3",params![new_paid,new_status,invoice_id]){return err(e.into())}
+    if let Err(e)=tx.execute("UPDATE sales_invoices SET status=?1 WHERE id=?2",params![new_status,invoice_id]){return err(e.into())}
     if let Err(e)=tx.execute("INSERT INTO audit_events(company_id,event_type,entity_type,entity_id,details_json) VALUES(1,'CUSTOMER_PAYMENT_RECEIVED','customer_payment',?1,?2)",params![tx.last_insert_rowid(),serde_json::json!({"invoice":invoice_no,"amount_idr":amount_idr}).to_string()]){return err(e.into())}
     if let Err(e)=tx.commit(){return err(e.into())}
     Ok(journal_id)
