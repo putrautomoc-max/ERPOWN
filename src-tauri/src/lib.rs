@@ -8,6 +8,7 @@ const MIGRATION_001: &str = include_str!("../migrations/001_initial.sql");
 const MIGRATION_002: &str = include_str!("../migrations/002_seed_and_integrity.sql");
 const MIGRATION_003: &str = include_str!("../migrations/003_business_modules.sql");
 const MIGRATION_004: &str = include_str!("../migrations/004_customer_payments.sql");
+const MIGRATION_005: &str = include_str!("../migrations/005_supplier_payments.sql");
 
 #[derive(Debug, thiserror::Error)]
 enum AppError {
@@ -40,6 +41,7 @@ fn initialize(app: &tauri::AppHandle) -> Result<(), AppError> {
     conn.execute_batch(MIGRATION_002)?;
     conn.execute_batch(MIGRATION_003)?;
     conn.execute_batch(MIGRATION_004)?;
+    conn.execute_batch(MIGRATION_005)?;
     conn.execute("INSERT OR IGNORE INTO companies(id,name,legal_name,base_currency) VALUES(1,'My Company','My Company','IDR')", [])?;
     let count: i64 = conn.query_row("SELECT COUNT(*) FROM accounts WHERE company_id=1", [], |r| r.get(0))?;
     if count == 0 {
@@ -360,10 +362,117 @@ fn create_and_post_expense(app:tauri::AppHandle,expense_date:String,description:
     Ok(expense_id)
 }
 
+
+#[derive(Serialize)]
+#[serde(rename_all="camelCase")]
+struct SupplierRow { id:i64, supplier_code:String, name:String, email:Option<String>, phone:Option<String> }
+
+#[tauri::command]
+fn list_suppliers(app:tauri::AppHandle)->AppResult<Vec<SupplierRow>>{
+    let c=match connect(&app){Ok(v)=>v,Err(e)=>return err(e)};
+    let mut st=match c.prepare("SELECT id,supplier_code,name,email,phone FROM suppliers WHERE company_id=1 AND is_active=1 ORDER BY name"){Ok(v)=>v,Err(e)=>return err(e.into())};
+    st.query_map([],|r|Ok(SupplierRow{id:r.get(0)?,supplier_code:r.get(1)?,name:r.get(2)?,email:r.get(3)?,phone:r.get(4)?})).and_then(|it|it.collect()).map_err(|e|e.to_string())
+}
+
+#[tauri::command]
+fn create_supplier(app:tauri::AppHandle,name:String,email:Option<String>,phone:Option<String>)->AppResult<i64>{
+    if name.trim().is_empty(){return Err("Nama supplier wajib diisi.".into())}
+    let c=match connect(&app){Ok(v)=>v,Err(e)=>return err(e)};
+    let seq:i64=match c.query_row("SELECT COUNT(*)+1 FROM suppliers WHERE company_id=1",[],|r|r.get(0)){Ok(v)=>v,Err(e)=>return err(e.into())};
+    let code=format!("SUP-{:05}",seq);
+    c.execute("INSERT INTO suppliers(company_id,supplier_code,name,email,phone) VALUES(1,?1,?2,?3,?4)",params![code,name.trim(),email,phone]).map(|_|c.last_insert_rowid()).map_err(|e|e.to_string())
+}
+
+#[derive(Serialize)]
+#[serde(rename_all="camelCase")]
+struct PurchaseBillRow { id:i64, bill_number:String, supplier_name:String, bill_date:String, due_date:Option<String>, description:String, total_idr:i64, paid_idr:i64, status:String }
+
+#[tauri::command]
+fn list_purchase_bills(app:tauri::AppHandle,start_date:String,end_date:String)->AppResult<Vec<PurchaseBillRow>>{
+    if NaiveDate::parse_from_str(&start_date,"%Y-%m-%d").is_err()||NaiveDate::parse_from_str(&end_date,"%Y-%m-%d").is_err()||start_date>end_date{return Err("Rentang tanggal tidak valid.".into())}
+    let c=match connect(&app){Ok(v)=>v,Err(e)=>return err(e)};
+    let mut st=match c.prepare("SELECT b.id,b.bill_number,s.name,b.bill_date,b.due_date,COALESCE((SELECT description FROM purchase_bill_lines l WHERE l.bill_id=b.id ORDER BY l.id LIMIT 1),''),b.total_idr,COALESCE((SELECT SUM(p.amount_idr) FROM supplier_payments p WHERE p.bill_id=b.id),0),b.status FROM purchase_bills b JOIN suppliers s ON s.id=b.supplier_id WHERE b.company_id=1 AND b.bill_date BETWEEN ?1 AND ?2 ORDER BY b.bill_date DESC,b.id DESC LIMIT 500"){Ok(v)=>v,Err(e)=>return err(e.into())};
+    st.query_map(params![start_date,end_date],|r|Ok(PurchaseBillRow{id:r.get(0)?,bill_number:r.get(1)?,supplier_name:r.get(2)?,bill_date:r.get(3)?,due_date:r.get(4)?,description:r.get(5)?,total_idr:r.get(6)?,paid_idr:r.get(7)?,status:r.get(8)?})).and_then(|it|it.collect()).map_err(|e|e.to_string())
+}
+
+#[tauri::command]
+fn create_purchase_bill(app:tauri::AppHandle,supplier_id:i64,bill_date:String,due_date:Option<String>,description:String,account_id:i64,amount_idr:i64)->AppResult<i64>{
+    if NaiveDate::parse_from_str(&bill_date,"%Y-%m-%d").is_err(){return Err("Tanggal tagihan tidak valid.".into())}
+    if let Some(d)=&due_date{if NaiveDate::parse_from_str(d,"%Y-%m-%d").is_err()||d<&bill_date{return Err("Tanggal jatuh tempo tidak valid.".into())}}
+    if description.trim().is_empty()||amount_idr<=0{return Err("Deskripsi dan nominal tagihan wajib valid.".into())}
+    let mut c=match connect(&app){Ok(v)=>v,Err(e)=>return err(e)};
+    let tx=match c.transaction(){Ok(v)=>v,Err(e)=>return err(e.into())};
+    let supplier_ok:i64=match tx.query_row("SELECT COUNT(*) FROM suppliers WHERE id=?1 AND company_id=1 AND is_active=1",[supplier_id],|r|r.get(0)){Ok(v)=>v,Err(e)=>return err(e.into())};
+    let account_ok:i64=match tx.query_row("SELECT COUNT(*) FROM accounts WHERE id=?1 AND company_id=1 AND is_active=1 AND is_group=0 AND (account_type='EXPENSE' OR code='1300')",[account_id],|r|r.get(0)){Ok(v)=>v,Err(e)=>return err(e.into())};
+    if supplier_ok!=1||account_ok!=1{return Err("Supplier atau akun pembelian tidak valid.".into())}
+    let seq:i64=match tx.query_row("SELECT COUNT(*)+1 FROM purchase_bills WHERE company_id=1",[],|r|r.get(0)){Ok(v)=>v,Err(e)=>return err(e.into())};
+    let number=format!("BILL-{:06}",seq);
+    if let Err(e)=tx.execute("INSERT INTO purchase_bills(company_id,bill_number,supplier_id,bill_date,due_date,status,subtotal_idr,tax_idr,total_idr) VALUES(1,?1,?2,?3,?4,'DRAFT',?5,0,?5)",params![number,supplier_id,bill_date,due_date,amount_idr]){return err(e.into())}
+    let bill_id=tx.last_insert_rowid();
+    if let Err(e)=tx.execute("INSERT INTO purchase_bill_lines(bill_id,description,qty_milli,unit_cost_idr,line_total_idr) VALUES(?1,?2,1000,?3,?3)",params![bill_id,description.trim(),amount_idr]){return err(e.into())}
+    let jseq:i64=match tx.query_row("SELECT COUNT(*)+1 FROM journal_entries WHERE company_id=1",[],|r|r.get(0)){Ok(v)=>v,Err(e)=>return err(e.into())};
+    let journal_no=format!("JV-{:06}",jseq);
+    if let Err(e)=tx.execute("INSERT INTO journal_entries(company_id,entry_number,entry_date,memo,status) VALUES(1,?1,?2,?3,'DRAFT')",params![journal_no,bill_date,format!("Purchase bill {}",number)]){return err(e.into())}
+    let journal_id=tx.last_insert_rowid();
+    let ap:i64=match tx.query_row("SELECT id FROM accounts WHERE company_id=1 AND code='2100'",[],|r|r.get(0)){Ok(v)=>v,Err(e)=>return err(e.into())};
+    if let Err(e)=tx.execute("INSERT INTO journal_lines(journal_entry_id,account_id,description,debit_idr,credit_idr) VALUES(?1,?2,?3,?4,0)",params![journal_id,account_id,number,amount_idr]){return err(e.into())}
+    if let Err(e)=tx.execute("INSERT INTO journal_lines(journal_entry_id,account_id,description,debit_idr,credit_idr) VALUES(?1,?2,?3,0,?4)",params![journal_id,ap,number,amount_idr]){return err(e.into())}
+    if let Err(e)=tx.execute("UPDATE journal_entries SET status='POSTED',posted_at=CURRENT_TIMESTAMP WHERE id=?1",[journal_id]){return err(e.into())}
+    if let Err(e)=tx.execute("UPDATE purchase_bills SET status='POSTED',journal_entry_id=?1 WHERE id=?2",params![journal_id,bill_id]){return err(e.into())}
+    if let Err(e)=tx.execute("INSERT INTO audit_events(company_id,event_type,entity_type,entity_id,details_json) VALUES(1,'PURCHASE_BILL_POSTED','purchase_bill',?1,?2)",params![bill_id,serde_json::json!({"bill_number":number,"amount_idr":amount_idr}).to_string()]){return err(e.into())}
+    if let Err(e)=tx.commit(){return err(e.into())}
+    Ok(bill_id)
+}
+
+#[derive(Serialize)]
+#[serde(rename_all="camelCase")]
+struct SupplierPaymentRow { id:i64, payment_number:String, bill_number:String, supplier_name:String, payment_date:String, amount_idr:i64, reference:Option<String> }
+
+#[tauri::command]
+fn list_supplier_payments(app:tauri::AppHandle,start_date:String,end_date:String)->AppResult<Vec<SupplierPaymentRow>>{
+    if NaiveDate::parse_from_str(&start_date,"%Y-%m-%d").is_err()||NaiveDate::parse_from_str(&end_date,"%Y-%m-%d").is_err()||start_date>end_date{return Err("Rentang tanggal tidak valid.".into())}
+    let c=match connect(&app){Ok(v)=>v,Err(e)=>return err(e)};
+    let mut st=match c.prepare("SELECT p.id,p.payment_number,b.bill_number,s.name,p.payment_date,p.amount_idr,p.reference FROM supplier_payments p JOIN purchase_bills b ON b.id=p.bill_id JOIN suppliers s ON s.id=b.supplier_id WHERE p.company_id=1 AND p.payment_date BETWEEN ?1 AND ?2 ORDER BY p.payment_date DESC,p.id DESC LIMIT 500"){Ok(v)=>v,Err(e)=>return err(e.into())};
+    st.query_map(params![start_date,end_date],|r|Ok(SupplierPaymentRow{id:r.get(0)?,payment_number:r.get(1)?,bill_number:r.get(2)?,supplier_name:r.get(3)?,payment_date:r.get(4)?,amount_idr:r.get(5)?,reference:r.get(6)?})).and_then(|it|it.collect()).map_err(|e|e.to_string())
+}
+
+#[tauri::command]
+fn make_supplier_payment(app:tauri::AppHandle,bill_id:i64,payment_date:String,amount_idr:i64,payment_account_id:i64,reference:Option<String>)->AppResult<i64>{
+    if NaiveDate::parse_from_str(&payment_date,"%Y-%m-%d").is_err(){return Err("Tanggal pembayaran tidak valid.".into())}
+    if amount_idr<=0{return Err("Nominal pembayaran harus lebih besar dari nol.".into())}
+    let mut c=match connect(&app){Ok(v)=>v,Err(e)=>return err(e)};
+    let tx=match c.transaction(){Ok(v)=>v,Err(e)=>return err(e.into())};
+    let (total,status,bill_no,bill_date):(i64,String,String,String)=match tx.query_row("SELECT total_idr,status,bill_number,bill_date FROM purchase_bills WHERE id=?1 AND company_id=1",[bill_id],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?))){Ok(v)=>v,Err(e)=>return err(e.into())};
+    let paid:i64=match tx.query_row("SELECT COALESCE(SUM(amount_idr),0) FROM supplier_payments WHERE bill_id=?1",[bill_id],|r|r.get(0)){Ok(v)=>v,Err(e)=>return err(e.into())};
+    if status!="POSTED"{return Err("Pembayaran hanya dapat dibuat untuk tagihan POSTED.".into())}
+    if payment_date<bill_date{return Err("Tanggal pembayaran tidak boleh sebelum tanggal tagihan.".into())}
+    let outstanding=total-paid;
+    if amount_idr>outstanding{return Err(format!("Pembayaran melebihi sisa utang {}.",outstanding))}
+    let valid:i64=match tx.query_row("SELECT COUNT(*) FROM accounts WHERE id=?1 AND company_id=1 AND is_active=1 AND is_group=0 AND account_type='ASSET' AND code<>'1200'",[payment_account_id],|r|r.get(0)){Ok(v)=>v,Err(e)=>return err(e.into())};
+    if valid!=1{return Err("Pilih akun kas/bank aktif.".into())}
+    let seq:i64=match tx.query_row("SELECT COUNT(*)+1 FROM supplier_payments WHERE company_id=1",[],|r|r.get(0)){Ok(v)=>v,Err(e)=>return err(e.into())};
+    let number=format!("PAY-{:06}",seq);
+    let jseq:i64=match tx.query_row("SELECT COUNT(*)+1 FROM journal_entries WHERE company_id=1",[],|r|r.get(0)){Ok(v)=>v,Err(e)=>return err(e.into())};
+    let journal_no=format!("JV-{:06}",jseq);
+    if let Err(e)=tx.execute("INSERT INTO journal_entries(company_id,entry_number,entry_date,memo,status) VALUES(1,?1,?2,?3,'DRAFT')",params![journal_no,payment_date,format!("Supplier payment {} for {}",number,bill_no)]){return err(e.into())}
+    let journal_id=tx.last_insert_rowid();
+    let ap:i64=match tx.query_row("SELECT id FROM accounts WHERE company_id=1 AND code='2100'",[],|r|r.get(0)){Ok(v)=>v,Err(e)=>return err(e.into())};
+    if let Err(e)=tx.execute("INSERT INTO journal_lines(journal_entry_id,account_id,description,debit_idr,credit_idr) VALUES(?1,?2,?3,?4,0)",params![journal_id,ap,bill_no,amount_idr]){return err(e.into())}
+    if let Err(e)=tx.execute("INSERT INTO journal_lines(journal_entry_id,account_id,description,debit_idr,credit_idr) VALUES(?1,?2,?3,0,?4)",params![journal_id,payment_account_id,number,amount_idr]){return err(e.into())}
+    if let Err(e)=tx.execute("UPDATE journal_entries SET status='POSTED',posted_at=CURRENT_TIMESTAMP WHERE id=?1",[journal_id]){return err(e.into())}
+    if let Err(e)=tx.execute("INSERT INTO supplier_payments(company_id,payment_number,bill_id,payment_date,amount_idr,payment_account_id,journal_entry_id,reference) VALUES(1,?1,?2,?3,?4,?5,?6,?7)",params![number,bill_id,payment_date,amount_idr,payment_account_id,journal_id,reference]){return err(e.into())}
+    let new_paid=paid.checked_add(amount_idr).ok_or("Nominal pembayaran terlalu besar.")?;
+    let new_status=if new_paid==total{"PAID"}else{"POSTED"};
+    if let Err(e)=tx.execute("UPDATE purchase_bills SET status=?1 WHERE id=?2",params![new_status,bill_id]){return err(e.into())}
+    if let Err(e)=tx.execute("INSERT INTO audit_events(company_id,event_type,entity_type,entity_id,details_json) VALUES(1,'SUPPLIER_PAYMENT_MADE','supplier_payment',?1,?2)",params![tx.last_insert_rowid(),serde_json::json!({"bill_number":bill_no,"amount_idr":amount_idr}).to_string()]){return err(e.into())}
+    if let Err(e)=tx.commit(){return err(e.into())}
+    Ok(journal_id)
+}
+
 pub fn run(){
     tauri::Builder::default()
       .setup(|app| { initialize(app.handle()).map_err(|e| std::io::Error::other(e.to_string()))?; Ok(()) })
-      .invoke_handler(tauri::generate_handler![list_accounts,create_and_post_journal,get_dashboard,get_profit_loss,get_trial_balance,get_balance_sheet,list_journal_entries,get_general_ledger,reverse_journal,list_customers,create_customer,list_sales_invoices,create_sales_invoice,list_customer_payments,receive_customer_payment,list_expenses,create_and_post_expense])
+      .invoke_handler(tauri::generate_handler![list_accounts,create_and_post_journal,get_dashboard,get_profit_loss,get_trial_balance,get_balance_sheet,list_journal_entries,get_general_ledger,reverse_journal,list_customers,create_customer,list_sales_invoices,create_sales_invoice,list_customer_payments,receive_customer_payment,list_expenses,create_and_post_expense,list_suppliers,create_supplier,list_purchase_bills,create_purchase_bill,list_supplier_payments,make_supplier_payment])
       .run(tauri::generate_context!())
       .expect("error while running ERPOWN");
 }
@@ -378,6 +487,7 @@ mod tests {
         c.execute_batch(MIGRATION_002).unwrap();
         c.execute_batch(MIGRATION_003).unwrap();
         c.execute_batch(MIGRATION_004).unwrap();
+        c.execute_batch(MIGRATION_005).unwrap();
         c.execute("INSERT INTO companies(id,name,legal_name,base_currency) VALUES(1,'Test Co','Test Co','IDR')", []).unwrap();
         let tx = c.transaction().unwrap();
         seed_accounts(&tx).unwrap();
