@@ -1,6 +1,9 @@
 name: ERPOWN CI
 on:
   pull_request:
+  push:
+    branches:
+      - rusterp-foundation
 concurrency:
   group: erpown-ci
   cancel-in-progress: true
