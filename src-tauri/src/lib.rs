@@ -518,6 +518,8 @@ mod tests {
         assert_eq!(count, 21);
         let currency: String = c.query_row("SELECT base_currency FROM companies WHERE id=1", [], |r| r.get(0)).unwrap();
         assert_eq!(currency, "IDR");
+        let purchasing_tables: i64 = c.query_row("SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name IN ('suppliers','purchase_bills','supplier_payments')", [], |r| r.get(0)).unwrap();
+        assert_eq!(purchasing_tables, 3);
     }
 
     #[test]
