@@ -11,6 +11,9 @@ type Customer = { id:number; customerCode:string; name:string; email?:string|nul
 type SalesInvoice = { id:number; invoiceNumber:string; customerName:string; invoiceDate:string; dueDate?:string|null; totalIdr:number; paidIdr:number; status:string };
 type CustomerPayment = { id:number; paymentNumber:string; invoiceNumber:string; customerName:string; paymentDate:string; amountIdr:number; reference?:string|null };
 type ExpenseRow = { id:number; expenseNumber:string; expenseDate:string; description:string; accountName:string; amountIdr:number; status:string };
+type Supplier = { id:number; supplierCode:string; name:string; email?:string|null; phone?:string|null };
+type PurchaseBill = { id:number; billNumber:string; supplierName:string; billDate:string; dueDate?:string|null; description:string; totalIdr:number; paidIdr:number; status:string };
+type SupplierPayment = { id:number; paymentNumber:string; billNumber:string; supplierName:string; paymentDate:string; amountIdr:number; reference?:string|null };
 const money = (n: number) => new Intl.NumberFormat("id-ID", { style: "currency", currency: "IDR", maximumFractionDigits: 0 }).format(n || 0);
 const today = new Date();
 const monthStart = new Date(today.getFullYear(), today.getMonth(), 1).toISOString().slice(0,10);
@@ -60,6 +63,25 @@ export default function App() {
   const [invoiceQty, setInvoiceQty] = useState("1");
   const [invoicePrice, setInvoicePrice] = useState("100000");
   const [invoiceTax, setInvoiceTax] = useState("0");
+  const [suppliers, setSuppliers] = useState<Supplier[]>([]);
+  const [purchaseBills, setPurchaseBills] = useState<PurchaseBill[]>([]);
+  const [supplierPayments, setSupplierPayments] = useState<SupplierPayment[]>([]);
+  const [showPurchaseBill, setShowPurchaseBill] = useState(false);
+  const [showSupplierPayment, setShowSupplierPayment] = useState(false);
+  const [supplierName, setSupplierName] = useState("");
+  const [supplierEmail, setSupplierEmail] = useState("");
+  const [supplierPhone, setSupplierPhone] = useState("");
+  const [purchaseSupplier, setPurchaseSupplier] = useState("");
+  const [purchaseDate, setPurchaseDate] = useState(dateEnd);
+  const [purchaseDueDate, setPurchaseDueDate] = useState("");
+  const [purchaseDescription, setPurchaseDescription] = useState("");
+  const [purchaseAccount, setPurchaseAccount] = useState("");
+  const [purchaseAmount, setPurchaseAmount] = useState("");
+  const [supplierPaymentBill, setSupplierPaymentBill] = useState("");
+  const [supplierPaymentDate, setSupplierPaymentDate] = useState(dateEnd);
+  const [supplierPaymentAmount, setSupplierPaymentAmount] = useState("");
+  const [supplierPaymentAccount, setSupplierPaymentAccount] = useState("");
+  const [supplierPaymentReference, setSupplierPaymentReference] = useState("");
 
   const refresh = async () => {
     setLoading(true); setMessage("");
@@ -71,6 +93,8 @@ export default function App() {
       if (!paymentAccount && a.length) setPaymentAccount(String(a.find(x => x.code === "1100")?.id ?? a[0].id));
       if (!expensePaymentAccount && a.length) setExpensePaymentAccount(String(a.find(x => x.code === "1100")?.id ?? a[0].id));
       if (!expenseAccount && a.length) setExpenseAccount(String(a.find(x => x.account_type === "EXPENSE" && x.code !== "5000")?.id ?? a[0].id));
+      if (!purchaseAccount && a.length) setPurchaseAccount(String(a.find(x => x.account_type === "EXPENSE" && x.code !== "5000")?.id ?? a.find(x=>x.code==="1300")?.id ?? a[0].id));
+      if (!supplierPaymentAccount && a.length) setSupplierPaymentAccount(String(a.find(x => x.code === "1100")?.id ?? a[0].id));
       if (!debitAccount && a.length) setDebitAccount(String(a.find(x => x.account_type === "ASSET")?.id ?? a[0].id));
       if (!creditAccount && a.length) setCreditAccount(String(a.find(x => x.account_type === "INCOME")?.id ?? a[0].id));
       if (page === "Profit & Loss") setReport(await invoke<ReportRow[]>("get_profit_loss", { startDate: start, endDate: end }));
@@ -78,6 +102,16 @@ export default function App() {
       if (page === "Balance Sheet") setReport(await invoke<ReportRow[]>("get_balance_sheet", { endDate: end }));
       if (page === "Accounting") setJournals(await invoke<JournalEntry[]>("list_journal_entries", { startDate: start, endDate: end }));
       if (page === "Expenses") setExpenses(await invoke<ExpenseRow[]>("list_expenses", { startDate: start, endDate: end }));
+      if (page === "Purchasing") {
+        const [ss,bills,pays] = await Promise.all([
+          invoke<Supplier[]>("list_suppliers"),
+          invoke<PurchaseBill[]>("list_purchase_bills", { startDate: start, endDate: end }),
+          invoke<SupplierPayment[]>("list_supplier_payments", { startDate: start, endDate: end })
+        ]);
+        setSuppliers(ss); setPurchaseBills(bills); setSupplierPayments(pays);
+        if (!purchaseSupplier && ss.length) setPurchaseSupplier(String(ss[0].id));
+        if (!supplierPaymentBill && bills.some(x=>x.status==="POSTED" && x.totalIdr>x.paidIdr)) setSupplierPaymentBill(String(bills.find(x=>x.status==="POSTED" && x.totalIdr>x.paidIdr)!.id));
+      }
       if (page === "Sales") {
         const [cs, inv, pays] = await Promise.all([
           invoke<Customer[]>("list_customers"),
@@ -182,6 +216,34 @@ export default function App() {
     }
   };
 
+
+  const saveSupplier = async (e: React.FormEvent) => {
+    e.preventDefault();
+    try {
+      await invoke("create_supplier", { name:supplierName, email:supplierEmail||null, phone:supplierPhone||null });
+      setSupplierName(""); setSupplierEmail(""); setSupplierPhone("");
+      setMessage("Supplier saved."); await refresh();
+    } catch (error) { setMessage(String(error)); }
+  };
+
+  const postPurchaseBill = async (e: React.FormEvent) => {
+    e.preventDefault();
+    try {
+      await invoke("create_purchase_bill", { supplierId:Number(purchaseSupplier), billDate:purchaseDate, dueDate:purchaseDueDate||null, description:purchaseDescription, accountId:Number(purchaseAccount), amountIdr:Number(purchaseAmount) });
+      setShowPurchaseBill(false); setPurchaseDescription(""); setPurchaseAmount("");
+      setMessage("Purchase bill posted to Accounts Payable and the general ledger."); await refresh();
+    } catch (error) { setMessage(String(error)); }
+  };
+
+  const makeSupplierPayment = async (e: React.FormEvent) => {
+    e.preventDefault();
+    try {
+      await invoke("make_supplier_payment", { billId:Number(supplierPaymentBill), paymentDate:supplierPaymentDate, amountIdr:Number(supplierPaymentAmount), paymentAccountId:Number(supplierPaymentAccount), reference:supplierPaymentReference||null });
+      setShowSupplierPayment(false); setSupplierPaymentAmount(""); setSupplierPaymentReference("");
+      setMessage("Supplier payment posted to the general ledger."); await refresh();
+    } catch (error) { setMessage(String(error)); }
+  };
+
   const reverseJournal = async (entry: JournalEntry) => {
     const reason = window.prompt(`Reason for reversing ${entry.entryNumber}:`);
     if (!reason?.trim()) return;
@@ -208,7 +270,7 @@ export default function App() {
     <main className="main">
       <header className="topbar"><div className="crumb">Workspace <span>/</span> {page}</div><div className="top-actions"><span className="offline"><i/> Offline-ready</span><button className="icon-btn" onClick={() => void refresh()} title="Refresh"><RefreshCw size={17}/></button><div className="avatar">AD</div></div></header>
       <section className="content">
-        <div className="page-heading"><div><div className="eyebrow">FINANCE & OPERATIONS</div><h1>{title}</h1><p>{page === "Dashboard" ? "Ringkasan performa keuangan bisnis Anda." : "Monitor and manage your business records."}</p></div><div className="heading-actions"><button className="btn secondary" onClick={() => window.print()}><FileText size={16}/> Export PDF</button><button className="btn primary" onClick={() => page === "Sales" ? setShowInvoice(true) : page === "Expenses" ? setShowExpense(true) : setShowJournal(true)}><Plus size={17}/>{page === "Sales" ? "New Invoice" : page === "Expenses" ? "New Expense" : "New Journal"}</button></div></div>
+        <div className="page-heading"><div><div className="eyebrow">FINANCE & OPERATIONS</div><h1>{title}</h1><p>{page === "Dashboard" ? "Ringkasan performa keuangan bisnis Anda." : "Monitor and manage your business records."}</p></div><div className="heading-actions"><button className="btn secondary" onClick={() => window.print()}><FileText size={16}/> Export PDF</button><button className="btn primary" onClick={() => page === "Sales" ? setShowInvoice(true) : page === "Expenses" ? setShowExpense(true) : page === "Purchasing" ? setShowPurchaseBill(true) : setShowJournal(true)}><Plus size={17}/>{page === "Sales" ? "New Invoice" : page === "Expenses" ? "New Expense" : page === "Purchasing" ? "New Purchase Bill" : "New Journal"}</button></div></div>
         <div className="filters"><label>FROM<input type="date" value={start} onChange={e => setStart(e.target.value)}/></label><label>TO<input type="date" value={end} onChange={e => setEnd(e.target.value)}/></label><button className="btn secondary small" onClick={() => void refresh()}><RefreshCw size={14}/> Apply filters</button><span className="updated">{loading ? "Updating…" : "Local database"}</span></div>
         {message && <div className="notice" role="status">{message}<button onClick={() => setMessage("")}>×</button></div>}
         {page === "Dashboard" && <>
@@ -240,6 +302,24 @@ export default function App() {
           <section className="panel table-panel"><div className="panel-head"><div><h2>Customer receipts</h2><p>Payments posted in the selected period</p></div><span className="pill">{payments.length} receipts</span></div><div className="table-wrap"><table><thead><tr><th>RECEIPT</th><th>INVOICE</th><th>CUSTOMER</th><th>DATE</th><th>REFERENCE</th><th className="right">AMOUNT</th></tr></thead><tbody>{payments.map(p=><tr key={p.id}><td className="mono">{p.paymentNumber}</td><td>{p.invoiceNumber}</td><td>{p.customerName}</td><td>{p.paymentDate}</td><td>{p.reference || "—"}</td><td className="right mono">{money(p.amountIdr)}</td></tr>)}</tbody></table>{!payments.length && <div className="empty">No receipts in this period.</div>}</div></section>
         </>}
  
+
+        {page === "Purchasing" && <>
+          <div className="dashboard-grid">
+            <section className="panel">
+              <div className="panel-head"><div><h2>Suppliers</h2><p>Supplier master records</p></div><span className="pill">{suppliers.length} suppliers</span></div>
+              <form className="customer-form" onSubmit={saveSupplier}>
+                <label>Supplier name<input value={supplierName} onChange={e=>setSupplierName(e.target.value)} placeholder="Supplier or vendor name" required/></label>
+                <div className="form-grid"><label>Email<input type="email" value={supplierEmail} onChange={e=>setSupplierEmail(e.target.value)} placeholder="vendor@example.com"/></label><label>Phone<input value={supplierPhone} onChange={e=>setSupplierPhone(e.target.value)} placeholder="+62…"/></label></div>
+                <button className="btn primary" type="submit"><Plus size={15}/> Add supplier</button>
+              </form>
+              <div className="table-wrap"><table><thead><tr><th>CODE</th><th>SUPPLIER</th><th>PHONE</th></tr></thead><tbody>{suppliers.map(x=><tr key={x.id}><td className="mono">{x.supplierCode}</td><td>{x.name}</td><td>{x.phone||"—"}</td></tr>)}</tbody></table>{!suppliers.length && <div className="empty">Add a supplier to start recording purchases.</div>}</div>
+            </section>
+            <section className="panel insight-panel"><div className="panel-head"><div><h2>Accounts payable</h2><p>Purchase bills post directly to the general ledger.</p></div><Package size={18}/></div><div className="snapshot"><span>Bills in period</span><strong>{purchaseBills.length}</strong></div><div className="snapshot"><span>Outstanding payable</span><strong>{money(purchaseBills.filter(x=>x.status==="POSTED").reduce((n,x)=>n+x.totalIdr-x.paidIdr,0))}</strong></div><p className="muted">Posting debits the selected expense or inventory account and credits Accounts Payable. Supplier payments debit Accounts Payable and credit cash/bank.</p><button className="btn primary" onClick={()=>setShowPurchaseBill(true)} disabled={!suppliers.length}><Plus size={15}/> Create purchase bill</button><button className="btn secondary" onClick={()=>setShowSupplierPayment(true)} disabled={!purchaseBills.some(x=>x.status==="POSTED" && x.totalIdr>x.paidIdr)}><Wallet size={15}/> Pay supplier</button></section>
+          </div>
+          <section className="panel table-panel"><div className="panel-head"><div><h2>Purchase bills</h2><p>Supplier invoices and outstanding balances.</p></div><span className="pill">{purchaseBills.length} bills</span></div><div className="table-wrap"><table><thead><tr><th>BILL</th><th>SUPPLIER</th><th>DATE</th><th>DUE DATE</th><th>DESCRIPTION</th><th className="right">TOTAL</th><th className="right">PAID</th><th className="right">OUTSTANDING</th><th>STATUS</th><th>ACTION</th></tr></thead><tbody>{purchaseBills.map(x=><tr key={x.id}><td className="mono">{x.billNumber}</td><td>{x.supplierName}</td><td>{x.billDate}</td><td>{x.dueDate||"—"}</td><td>{x.description}</td><td className="right mono">{money(x.totalIdr)}</td><td className="right mono">{money(x.paidIdr)}</td><td className="right mono">{money(x.totalIdr-x.paidIdr)}</td><td><span className="type-pill">{x.status}</span></td><td>{x.status==="POSTED" && x.totalIdr>x.paidIdr && <button className="btn secondary small" onClick={()=>{setSupplierPaymentBill(String(x.id));setShowSupplierPayment(true)}}>Pay</button>}</td></tr>)}</tbody></table>{!purchaseBills.length && <div className="empty">No purchase bills in this period.</div>}</div></section>
+          <section className="panel table-panel"><div className="panel-head"><div><h2>Supplier payments</h2><p>Payments made in the selected period.</p></div><span className="pill">{supplierPayments.length} payments</span></div><div className="table-wrap"><table><thead><tr><th>PAYMENT</th><th>BILL</th><th>SUPPLIER</th><th>DATE</th><th>REFERENCE</th><th className="right">AMOUNT</th></tr></thead><tbody>{supplierPayments.map(p=><tr key={p.id}><td className="mono">{p.paymentNumber}</td><td>{p.billNumber}</td><td>{p.supplierName}</td><td>{p.paymentDate}</td><td>{p.reference||"—"}</td><td className="right mono">{money(p.amountIdr)}</td></tr>)}</tbody></table>{!supplierPayments.length && <div className="empty">No supplier payments in this period.</div>}</div></section>
+        </>}
+
         {page === "Expenses" && <section className="panel table-panel"><div className="panel-head"><div><h2>Expense register</h2><p>Expenses posted directly to cash/bank and the general ledger.</p></div><span className="pill">{expenses.length} expenses</span></div><div className="table-wrap"><table><thead><tr><th>EXPENSE NO.</th><th>DATE</th><th>DESCRIPTION</th><th>EXPENSE ACCOUNT</th><th className="right">AMOUNT</th><th>STATUS</th></tr></thead><tbody>{expenses.map(x=><tr key={x.id}><td className="mono">{x.expenseNumber}</td><td>{x.expenseDate}</td><td>{x.description}</td><td>{x.accountName}</td><td className="right mono">{money(x.amountIdr)}</td><td><span className="type-pill">{x.status}</span></td></tr>)}</tbody></table>{!expenses.length && <div className="empty">No expenses in this period. Create an expense to record it.</div>}</div></section>}
 
         {page === "Accounting" && <section className="panel table-panel"><div className="panel-head"><div><h2>Accounting workspace</h2><p>Maintain a balanced, auditable general ledger.</p></div><button className="btn primary" onClick={() => setShowJournal(true)}><Plus size={16}/> Create journal</button></div><div className="accounting-cards"><button onClick={() => setPage("Trial Balance")}><BookOpen/>Trial Balance</button><button onClick={() => setPage("Profit & Loss")}><FileChartColumn/>Profit & Loss</button><button onClick={() => setPage("Balance Sheet")}><ChartNoAxesCombined/>Balance Sheet</button></div><p className="muted">Only posted journal entries affect financial statements. Posted entries are immutable and must be reversed to correct them.</p><div className="panel-head journal-register-head"><div><h2>Journal register</h2><p>Latest entries in the selected date range (maximum 500).</p></div><span className="pill">{journals.length} entries</span></div><div className="table-wrap"><table><thead><tr><th>DATE</th><th>ENTRY NO.</th><th>DESCRIPTION</th><th>STATUS</th><th className="right">AMOUNT</th><th>ACTION</th></tr></thead><tbody>{journals.map(j=><tr key={j.id}><td>{j.entryDate}</td><td className="mono">{j.entryNumber}</td><td>{j.memo}</td><td><span className="type-pill">{j.status}</span></td><td className="right mono">{money(j.amount)}</td><td>{j.status === "POSTED" ? <button className="btn secondary small" onClick={() => void reverseJournal(j)}>Reverse</button> : "—"}</td></tr>)}</tbody></table>{!journals.length && <div className="empty">No journal entries in this period.</div>}</div></section>}
@@ -249,6 +329,10 @@ export default function App() {
     </main>
     {showInvoice && <div className="modal-backdrop" onMouseDown={e=>{if(e.target===e.currentTarget)setShowInvoice(false)}}><form className="modal" onSubmit={postInvoice}><div className="modal-head"><div><div className="eyebrow">ACCOUNTS RECEIVABLE</div><h2>New sales invoice</h2></div><button type="button" className="icon-btn" onClick={()=>setShowInvoice(false)}>×</button></div><label>CUSTOMER<select value={invoiceCustomer} onChange={e=>setInvoiceCustomer(e.target.value)} required>{customers.map(x=><option key={x.id} value={x.id}>{x.customerCode} — {x.name}</option>)}</select></label><div className="form-grid"><label>INVOICE DATE<input type="date" value={invoiceDate} onChange={e=>setInvoiceDate(e.target.value)} required/></label><label>DUE DATE<input type="date" value={dueDate} onChange={e=>setDueDate(e.target.value)}/></label></div><label>DESCRIPTION<input value={invoiceDescription} onChange={e=>setInvoiceDescription(e.target.value)} placeholder="Product or service description" required/></label><div className="form-grid"><label>QUANTITY<input type="number" min="0.001" step="0.001" value={invoiceQty} onChange={e=>setInvoiceQty(e.target.value)} required/></label><label>UNIT PRICE (IDR)<input type="number" min="0" step="1" value={invoicePrice} onChange={e=>setInvoicePrice(e.target.value)} required/></label></div><label>TAX (IDR)<input type="number" min="0" step="1" value={invoiceTax} onChange={e=>setInvoiceTax(e.target.value)} required/></label><div className="balanced-note"><span>Invoice total</span><b>{money(Math.round(Number(invoiceQty)*1000*Number(invoicePrice)/1000)+Number(invoiceTax||0))}</b></div><div className="modal-actions"><button type="button" className="btn secondary" onClick={()=>setShowInvoice(false)}>Cancel</button><button className="btn primary" type="submit">Post invoice</button></div></form></div>}
 
+
+
+    {showPurchaseBill && <div className="modal-backdrop" onMouseDown={e=>{if(e.target===e.currentTarget)setShowPurchaseBill(false)}}><form className="modal" onSubmit={postPurchaseBill}><div className="modal-head"><div><div className="eyebrow">ACCOUNTS PAYABLE</div><h2>New purchase bill</h2></div><button type="button" className="icon-btn" onClick={()=>setShowPurchaseBill(false)}>×</button></div><label>SUPPLIER<select value={purchaseSupplier} onChange={e=>setPurchaseSupplier(e.target.value)} required>{suppliers.map(x=><option key={x.id} value={x.id}>{x.supplierCode} — {x.name}</option>)}</select></label><div className="form-grid"><label>BILL DATE<input type="date" value={purchaseDate} onChange={e=>setPurchaseDate(e.target.value)} required/></label><label>DUE DATE<input type="date" value={purchaseDueDate} onChange={e=>setPurchaseDueDate(e.target.value)}/></label></div><label>DESCRIPTION<input value={purchaseDescription} onChange={e=>setPurchaseDescription(e.target.value)} placeholder="Purchased goods or services" required/></label><label>POST TO ACCOUNT<select value={purchaseAccount} onChange={e=>setPurchaseAccount(e.target.value)} required>{accounts.filter(a=>a.account_type==="EXPENSE" && a.code!=="5000" || a.code==="1300").map(a=><option key={a.id} value={a.id}>{a.code} — {a.name}</option>)}</select></label><label>AMOUNT (IDR)<input type="number" min="1" step="1" value={purchaseAmount} onChange={e=>setPurchaseAmount(e.target.value)} required/></label><div className="balanced-note"><span>Posting</span><b>Debit selected account · Credit Accounts Payable</b></div><div className="modal-actions"><button type="button" className="btn secondary" onClick={()=>setShowPurchaseBill(false)}>Cancel</button><button className="btn primary" type="submit">Post purchase bill</button></div></form></div>}
+    {showSupplierPayment && <div className="modal-backdrop" onMouseDown={e=>{if(e.target===e.currentTarget)setShowSupplierPayment(false)}}><form className="modal" onSubmit={makeSupplierPayment}><div className="modal-head"><div><div className="eyebrow">ACCOUNTS PAYABLE</div><h2>Pay supplier</h2></div><button type="button" className="icon-btn" onClick={()=>setShowSupplierPayment(false)}>×</button></div><label>PURCHASE BILL<select value={supplierPaymentBill} onChange={e=>setSupplierPaymentBill(e.target.value)} required>{purchaseBills.filter(x=>x.status==="POSTED" && x.totalIdr>x.paidIdr).map(x=><option key={x.id} value={x.id}>{x.billNumber} — {x.supplierName} · Outstanding {money(x.totalIdr-x.paidIdr)}</option>)}</select></label><div className="form-grid"><label>PAYMENT DATE<input type="date" value={supplierPaymentDate} onChange={e=>setSupplierPaymentDate(e.target.value)} required/></label><label>AMOUNT (IDR)<input type="number" min="1" step="1" value={supplierPaymentAmount} onChange={e=>setSupplierPaymentAmount(e.target.value)} required/></label></div><label>PAY FROM<select value={supplierPaymentAccount} onChange={e=>setSupplierPaymentAccount(e.target.value)} required>{accounts.filter(a=>a.account_type==="ASSET" && a.code!=="1200").map(a=><option key={a.id} value={a.id}>{a.code} — {a.name}</option>)}</select></label><label>REFERENCE<input value={supplierPaymentReference} onChange={e=>setSupplierPaymentReference(e.target.value)} placeholder="Optional bank transfer reference"/></label><div className="balanced-note"><span>Posting</span><b>Debit Accounts Payable · Credit Cash/Bank</b></div><div className="modal-actions"><button type="button" className="btn secondary" onClick={()=>setShowSupplierPayment(false)}>Cancel</button><button className="btn primary" type="submit">Post payment</button></div></form></div>}
 
     {showExpense && <div className="modal-backdrop" onMouseDown={e=>{if(e.target===e.currentTarget)setShowExpense(false)}}><form className="modal" onSubmit={postExpense}><div className="modal-head"><div><div className="eyebrow">CASH & EXPENSES</div><h2>Record expense</h2></div><button type="button" className="icon-btn" onClick={()=>setShowExpense(false)}>×</button></div><label>EXPENSE DATE<input type="date" value={expenseDate} onChange={e=>setExpenseDate(e.target.value)} required/></label><label>DESCRIPTION<input value={expenseDescription} onChange={e=>setExpenseDescription(e.target.value)} placeholder="e.g. Electricity, animal feed, maintenance" required/></label><label>EXPENSE ACCOUNT<select value={expenseAccount} onChange={e=>setExpenseAccount(e.target.value)} required>{accounts.filter(a=>a.account_type==="EXPENSE" && a.code!=="5000").map(a=><option key={a.id} value={a.id}>{a.code} — {a.name}</option>)}</select></label><div className="form-grid"><label>AMOUNT (IDR)<input type="number" min="1" step="1" value={expenseAmount} onChange={e=>setExpenseAmount(e.target.value)} required/></label><label>PAID FROM<select value={expensePaymentAccount} onChange={e=>setExpensePaymentAccount(e.target.value)} required>{accounts.filter(a=>a.account_type==="ASSET" && a.code!=="1200").map(a=><option key={a.id} value={a.id}>{a.code} — {a.name}</option>)}</select></label></div><div className="balanced-note"><span>Posting</span><b>Debit Expense · Credit Cash/Bank</b></div><div className="modal-actions"><button type="button" className="btn secondary" onClick={()=>setShowExpense(false)}>Cancel</button><button className="btn primary" type="submit">Post expense</button></div></form></div>}
     {showPayment && <div className="modal-backdrop" onMouseDown={e=>{if(e.target===e.currentTarget)setShowPayment(false)}}><form className="modal" onSubmit={receivePayment}><div className="modal-head"><div><div className="eyebrow">ACCOUNTS RECEIVABLE</div><h2>Receive customer payment</h2></div><button type="button" className="icon-btn" onClick={()=>setShowPayment(false)}>×</button></div><label>INVOICE<select value={paymentInvoice} onChange={e=>setPaymentInvoice(e.target.value)} required>{invoices.filter(x=>x.status==="POSTED" && x.totalIdr>x.paidIdr).map(x=><option key={x.id} value={x.id}>{x.invoiceNumber} — {x.customerName} · Outstanding {money(x.totalIdr-x.paidIdr)}</option>)}</select></label><div className="form-grid"><label>PAYMENT DATE<input type="date" value={paymentDate} onChange={e=>setPaymentDate(e.target.value)} required/></label><label>AMOUNT (IDR)<input type="number" min="1" step="1" value={paymentAmount} onChange={e=>setPaymentAmount(e.target.value)} required/></label></div><label>DEPOSIT TO<select value={paymentAccount} onChange={e=>setPaymentAccount(e.target.value)} required>{accounts.filter(a=>a.account_type==="ASSET" && a.code!=="1200").map(a=><option key={a.id} value={a.id}>{a.code} — {a.name}</option>)}</select></label><label>REFERENCE / BANK NOTE<input value={paymentReference} onChange={e=>setPaymentReference(e.target.value)} placeholder="Optional transfer reference"/></label><div className="balanced-note"><span>Posting</span><b>Debit Cash/Bank · Credit Accounts Receivable</b></div><div className="modal-actions"><button type="button" className="btn secondary" onClick={()=>setShowPayment(false)}>Cancel</button><button className="btn primary" type="submit">Post receipt</button></div></form></div>}
