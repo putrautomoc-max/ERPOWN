@@ -1,3 +1,8 @@
+DROP TRIGGER IF EXISTS prevent_posted_entry_update;
+DROP TRIGGER IF EXISTS prevent_posted_entry_delete;
+DROP TRIGGER IF EXISTS prevent_posted_line_insert;
+DROP TRIGGER IF EXISTS prevent_posted_line_update;
+DROP TRIGGER IF EXISTS prevent_posted_line_delete;
 CREATE TRIGGER IF NOT EXISTS prevent_posted_entry_update
 BEFORE UPDATE ON journal_entries
 WHEN OLD.status IN ('POSTED','REVERSED') AND NOT (
