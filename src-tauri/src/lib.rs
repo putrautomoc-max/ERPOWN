@@ -140,18 +140,24 @@ fn get_dashboard(app:tauri::AppHandle,start_date:String,end_date:String)->AppRes
 
 #[tauri::command]
 fn get_profit_loss(app:tauri::AppHandle,start_date:String,end_date:String)->AppResult<Vec<ReportRow>>{
+    if NaiveDate::parse_from_str(&start_date,"%Y-%m-%d").is_err()||NaiveDate::parse_from_str(&end_date,"%Y-%m-%d").is_err()||start_date>end_date{return Err("Rentang tanggal tidak valid.".into())}
     let c=match connect(&app){Ok(v)=>v,Err(e)=>return err(e)};
     report_rows(&c,"SELECT a.code,a.name,CASE WHEN a.account_type='INCOME' THEN COALESCE(SUM(CASE WHEN je.id IS NOT NULL THEN jl.credit_idr-jl.debit_idr ELSE 0 END),0) ELSE COALESCE(SUM(CASE WHEN je.id IS NOT NULL THEN jl.debit_idr-jl.credit_idr ELSE 0 END),0) END FROM accounts a LEFT JOIN journal_lines jl ON jl.account_id=a.id LEFT JOIN journal_entries je ON je.id=jl.journal_entry_id AND je.status='POSTED' AND je.entry_date BETWEEN ?1 AND ?2 WHERE a.company_id=1 AND a.is_group=0 AND a.account_type IN ('INCOME','EXPENSE') GROUP BY a.id ORDER BY a.code",params![start_date,end_date]).map_err(|e|e.to_string())
 }
 #[tauri::command]
 fn get_trial_balance(app:tauri::AppHandle,start_date:String,end_date:String)->AppResult<Vec<ReportRow>>{
+    if NaiveDate::parse_from_str(&start_date,"%Y-%m-%d").is_err()||NaiveDate::parse_from_str(&end_date,"%Y-%m-%d").is_err()||start_date>end_date{return Err("Rentang tanggal tidak valid.".into())}
     let c=match connect(&app){Ok(v)=>v,Err(e)=>return err(e)};
     report_rows(&c,"SELECT a.code,a.name,COALESCE(SUM(CASE WHEN je.id IS NOT NULL THEN jl.debit_idr-jl.credit_idr ELSE 0 END),0) FROM accounts a LEFT JOIN journal_lines jl ON jl.account_id=a.id LEFT JOIN journal_entries je ON je.id=jl.journal_entry_id AND je.status='POSTED' AND je.entry_date BETWEEN ?1 AND ?2 WHERE a.company_id=1 AND a.is_group=0 GROUP BY a.id ORDER BY a.code",params![start_date,end_date]).map_err(|e|e.to_string())
 }
 #[tauri::command]
 fn get_balance_sheet(app:tauri::AppHandle,end_date:String)->AppResult<Vec<ReportRow>>{
+    if NaiveDate::parse_from_str(&end_date,"%Y-%m-%d").is_err(){return Err("Tanggal laporan tidak valid.".into())}
     let c=match connect(&app){Ok(v)=>v,Err(e)=>return err(e)};
-    report_rows(&c,"SELECT a.code,a.name,CASE WHEN a.normal_balance='DEBIT' THEN COALESCE(SUM(CASE WHEN je.id IS NOT NULL THEN jl.debit_idr-jl.credit_idr ELSE 0 END),0) ELSE COALESCE(SUM(CASE WHEN je.id IS NOT NULL THEN jl.credit_idr-jl.debit_idr ELSE 0 END),0) END FROM accounts a LEFT JOIN journal_lines jl ON jl.account_id=a.id LEFT JOIN journal_entries je ON je.id=jl.journal_entry_id AND je.status='POSTED' AND je.entry_date<=?1 WHERE a.company_id=1 AND a.is_group=0 AND a.account_type IN ('ASSET','LIABILITY','EQUITY') GROUP BY a.id ORDER BY a.code",params![end_date]).map_err(|e|e.to_string())
+    report_rows(&c,"SELECT a.code,a.name,CASE WHEN a.normal_balance='DEBIT' THEN COALESCE(SUM(CASE WHEN je.id IS NOT NULL THEN jl.debit_idr-jl.credit_idr ELSE 0 END),0) ELSE COALESCE(SUM(CASE WHEN je.id IS NOT NULL THEN jl.credit_idr-jl.debit_idr ELSE 0 END),0) END FROM accounts a LEFT JOIN journal_lines jl ON jl.account_id=a.id LEFT JOIN journal_entries je ON je.id=jl.journal_entry_id AND je.status='POSTED' AND je.entry_date<=?1 WHERE a.company_id=1 AND a.is_group=0 AND a.account_type IN ('ASSET','LIABILITY','EQUITY') GROUP BY a.id
+    UNION ALL
+    SELECT '3300','Current Earnings',COALESCE(SUM(CASE WHEN a.account_type='INCOME' THEN jl.credit_idr-jl.debit_idr WHEN a.account_type='EXPENSE' THEN jl.credit_idr-jl.debit_idr ELSE 0 END),0) FROM journal_lines jl JOIN journal_entries je ON je.id=jl.journal_entry_id JOIN accounts a ON a.id=jl.account_id WHERE je.company_id=1 AND je.status='POSTED' AND je.entry_date<=?1 AND a.account_type IN ('INCOME','EXPENSE')
+    ORDER BY 1",params![end_date]).map_err(|e|e.to_string())
 }
 
 #[tauri::command]
