@@ -212,14 +212,57 @@ pub fn run(){
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn test_db() -> Connection {
+        let mut c = Connection::open_in_memory().unwrap();
+        c.execute_batch(MIGRATION_001).unwrap();
+        c.execute_batch(MIGRATION_002).unwrap();
+        c.execute_batch(MIGRATION_003).unwrap();
+        c.execute("INSERT INTO companies(id,name,legal_name,base_currency) VALUES(1,'Test Co','Test Co','IDR')", []).unwrap();
+        let tx = c.transaction().unwrap();
+        seed_accounts(&tx).unwrap();
+        tx.commit().unwrap();
+        c
+    }
+
     #[test]
     fn idr_amounts_are_integer_and_positive() {
         assert!(1_i64 > 0);
         assert_eq!(1_250_000_i64 + 750_000_i64, 2_000_000_i64);
     }
+
     #[test]
     fn journal_date_must_be_iso_date() {
         assert!(NaiveDate::parse_from_str("2026-12-29","%Y-%m-%d").is_ok());
         assert!(NaiveDate::parse_from_str("29/12/2026","%Y-%m-%d").is_err());
+    }
+
+    #[test]
+    fn migrations_are_repeatable_and_seed_chart_of_accounts() {
+        let c = test_db();
+        c.execute_batch(MIGRATION_001).unwrap();
+        c.execute_batch(MIGRATION_002).unwrap();
+        c.execute_batch(MIGRATION_003).unwrap();
+        let count: i64 = c.query_row("SELECT COUNT(*) FROM accounts WHERE company_id=1", [], |r| r.get(0)).unwrap();
+        assert_eq!(count, 21);
+        let currency: String = c.query_row("SELECT base_currency FROM companies WHERE id=1", [], |r| r.get(0)).unwrap();
+        assert_eq!(currency, "IDR");
+    }
+
+    #[test]
+    fn posted_journal_cannot_be_edited_or_deleted() {
+        let c = test_db();
+        c.execute("INSERT INTO journal_entries(company_id,entry_number,entry_date,memo,status) VALUES(1,'JV-TEST','2026-12-29','Test','DRAFT')", []).unwrap();
+        let id = c.last_insert_rowid();
+        let cash: i64 = c.query_row("SELECT id FROM accounts WHERE code='1100'", [], |r| r.get(0)).unwrap();
+        let capital: i64 = c.query_row("SELECT id FROM accounts WHERE code='3100'", [], |r| r.get(0)).unwrap();
+        c.execute("INSERT INTO journal_lines(journal_entry_id,account_id,debit_idr,credit_idr) VALUES(?1,?2,100000,0)", params![id,cash]).unwrap();
+        c.execute("INSERT INTO journal_lines(journal_entry_id,account_id,debit_idr,credit_idr) VALUES(?1,?2,0,100000)", params![id,capital]).unwrap();
+        let (debit,credit):(i64,i64)=c.query_row("SELECT SUM(debit_idr),SUM(credit_idr) FROM journal_lines WHERE journal_entry_id=?1",[id],|r|Ok((r.get(0)?,r.get(1)?))).unwrap();
+        assert_eq!(debit,credit);
+        c.execute("UPDATE journal_entries SET status='POSTED',posted_at=CURRENT_TIMESTAMP WHERE id=?1",[id]).unwrap();
+        assert!(c.execute("UPDATE journal_entries SET memo='tampered' WHERE id=?1",[id]).is_err());
+        assert!(c.execute("INSERT INTO journal_lines(journal_entry_id,account_id,debit_idr,credit_idr) VALUES(?1,?2,1,0)",params![id,cash]).is_err());
+        assert!(c.execute("DELETE FROM journal_entries WHERE id=?1",[id]).is_err());
     }
 }
