@@ -31,6 +31,6 @@
     ],
     "shortDescription": "Offline desktop ERP",
     "category": "Business",
-    "icon": []
+    "icon": ["icons/icon.ico"]
   }
 }
