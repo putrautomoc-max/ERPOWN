@@ -160,6 +160,18 @@ fn get_balance_sheet(app:tauri::AppHandle,end_date:String)->AppResult<Vec<Report
     ORDER BY 1",params![end_date]).map_err(|e|e.to_string())
 }
 
+#[derive(Serialize)]
+#[serde(rename_all="camelCase")]
+struct JournalEntryRow { id:i64, entry_number:String, entry_date:String, memo:String, amount:i64, status:String }
+
+#[tauri::command]
+fn list_journal_entries(app:tauri::AppHandle,start_date:String,end_date:String)->AppResult<Vec<JournalEntryRow>>{
+    if NaiveDate::parse_from_str(&start_date,"%Y-%m-%d").is_err()||NaiveDate::parse_from_str(&end_date,"%Y-%m-%d").is_err()||start_date>end_date{return Err("Rentang tanggal tidak valid.".into())}
+    let c=match connect(&app){Ok(v)=>v,Err(e)=>return err(e)};
+    let mut stmt=match c.prepare("SELECT je.id,je.entry_number,je.entry_date,COALESCE(je.memo,''),COALESCE(SUM(jl.debit_idr),0),je.status FROM journal_entries je LEFT JOIN journal_lines jl ON jl.journal_entry_id=je.id WHERE je.company_id=1 AND je.entry_date BETWEEN ?1 AND ?2 GROUP BY je.id ORDER BY je.entry_date DESC,je.id DESC LIMIT 500"){Ok(v)=>v,Err(e)=>return err(e.into())};
+    stmt.query_map(params![start_date,end_date],|r|Ok(JournalEntryRow{id:r.get(0)?,entry_number:r.get(1)?,entry_date:r.get(2)?,memo:r.get(3)?,amount:r.get(4)?,status:r.get(5)?})).and_then(|rows|rows.collect()).map_err(|e|e.to_string())
+}
+
 #[tauri::command]
 fn get_general_ledger(app:tauri::AppHandle,account_id:i64,start_date:String,end_date:String)->AppResult<Vec<ReportRow>>{
     if NaiveDate::parse_from_str(&start_date,"%Y-%m-%d").is_err()||NaiveDate::parse_from_str(&end_date,"%Y-%m-%d").is_err()||start_date>end_date{return Err("Rentang tanggal tidak valid.".into())}
@@ -192,7 +204,7 @@ fn reverse_journal(app:tauri::AppHandle,entry_id:i64,reason:String)->AppResult<i
 pub fn run(){
     tauri::Builder::default()
       .setup(|app| { initialize(app.handle()).map_err(|e| std::io::Error::other(e.to_string()))?; Ok(()) })
-      .invoke_handler(tauri::generate_handler![list_accounts,create_and_post_journal,get_dashboard,get_profit_loss,get_trial_balance,get_balance_sheet,get_general_ledger,reverse_journal])
+      .invoke_handler(tauri::generate_handler![list_accounts,create_and_post_journal,get_dashboard,get_profit_loss,get_trial_balance,get_balance_sheet,list_journal_entries,get_general_ledger,reverse_journal])
       .run(tauri::generate_context!())
       .expect("error while running ERPOWN");
 }
