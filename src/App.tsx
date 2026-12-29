@@ -6,6 +6,7 @@ import { Activity, ArrowDownLeft, ArrowUpRight, BookOpen, Boxes, BriefcaseBusine
 type Summary = { revenue: number; expenses: number; net_profit: number; margin: number; months: { month: string; revenue: number; expenses: number }[] };
 type Account = { id: number; code: string; name: string; account_type: string; normal_balance: string };
 type ReportRow = { code: string; name: string; amount: number };
+type JournalEntry = { id:number; entryNumber:string; entryDate:string; memo:string; amount:number; status:string };
 const money = (n: number) => new Intl.NumberFormat("id-ID", { style: "currency", currency: "IDR", maximumFractionDigits: 0 }).format(n || 0);
 const today = new Date();
 const monthStart = new Date(today.getFullYear(), today.getMonth(), 1).toISOString().slice(0,10);
@@ -18,6 +19,7 @@ export default function App() {
   const [summary, setSummary] = useState<Summary>({ revenue: 0, expenses: 0, net_profit: 0, margin: 0, months: [] });
   const [accounts, setAccounts] = useState<Account[]>([]);
   const [report, setReport] = useState<ReportRow[]>([]);
+  const [journals, setJournals] = useState<JournalEntry[]>([]);
   const [loading, setLoading] = useState(false);
   const [message, setMessage] = useState("");
   const [search, setSearch] = useState("");
@@ -40,6 +42,7 @@ export default function App() {
       if (page === "Profit & Loss") setReport(await invoke<ReportRow[]>("get_profit_loss", { startDate: start, endDate: end }));
       if (page === "Trial Balance") setReport(await invoke<ReportRow[]>("get_trial_balance", { startDate: start, endDate: end }));
       if (page === "Balance Sheet") setReport(await invoke<ReportRow[]>("get_balance_sheet", { endDate: end }));
+      if (page === "Accounting") setJournals(await invoke<JournalEntry[]>("list_journal_entries", { startDate: start, endDate: end }));
     } catch (e) { setMessage(String(e)); }
     finally { setLoading(false); }
   };
@@ -85,7 +88,7 @@ export default function App() {
           <section className="panel table-panel"><div className="panel-head"><div><h2>Chart of Accounts</h2><p>Account structure in your local company</p></div><div className="searchbox"><Search size={15}/><input placeholder="Search accounts…" value={search} onChange={e => setSearch(e.target.value)}/></div></div><div className="table-wrap"><table><thead><tr><th>ACCOUNT CODE</th><th>ACCOUNT NAME</th><th>TYPE</th><th>NORMAL BALANCE</th></tr></thead><tbody>{filteredAccounts.map(a => <tr key={a.id}><td className="mono">{a.code}</td><td>{a.name}</td><td><span className="type-pill">{a.account_type}</span></td><td>{a.normal_balance}</td></tr>)}</tbody></table>{!filteredAccounts.length && <div className="empty">No accounts found.</div>}</div></section>
         </>}
         {isReport && <section className="panel table-panel report-panel"><div className="panel-head"><div><h2>{page}</h2><p>Reporting period: {start} — {end}</p></div><span className="pill">IDR</span></div><div className="table-wrap"><table><thead><tr><th>ACCOUNT</th><th>DESCRIPTION</th><th className="right">BALANCE</th></tr></thead><tbody>{report.map((r,i) => <tr key={r.code+i}><td className="mono">{r.code}</td><td>{r.name}</td><td className="right mono">{money(r.amount)}</td></tr>)}</tbody><tfoot><tr><td colSpan={2}>TOTAL</td><td className="right mono">{money(report.reduce((n,r)=>n+r.amount,0))}</td></tr></tfoot></table>{!report.length && <div className="empty">No posted transactions in this period. Add a journal entry to populate the report.</div>}</div></section>}
-        {page === "Accounting" && <section className="panel table-panel"><div className="panel-head"><div><h2>Accounting workspace</h2><p>Maintain a balanced, auditable general ledger.</p></div><button className="btn primary" onClick={() => setShowJournal(true)}><Plus size={16}/> Create journal</button></div><div className="accounting-cards"><button onClick={() => setPage("Trial Balance")}><BookOpen/>Trial Balance</button><button onClick={() => setPage("Profit & Loss")}><FileChartColumn/>Profit & Loss</button><button onClick={() => setPage("Balance Sheet")}><ChartNoAxesCombined/>Balance Sheet</button></div><p className="muted">Only posted journal entries affect financial statements. Posted entries are immutable and must be reversed to correct them.</p></section>}
+        {page === "Accounting" && <section className="panel table-panel"><div className="panel-head"><div><h2>Accounting workspace</h2><p>Maintain a balanced, auditable general ledger.</p></div><button className="btn primary" onClick={() => setShowJournal(true)}><Plus size={16}/> Create journal</button></div><div className="accounting-cards"><button onClick={() => setPage("Trial Balance")}><BookOpen/>Trial Balance</button><button onClick={() => setPage("Profit & Loss")}><FileChartColumn/>Profit & Loss</button><button onClick={() => setPage("Balance Sheet")}><ChartNoAxesCombined/>Balance Sheet</button></div><p className="muted">Only posted journal entries affect financial statements. Posted entries are immutable and must be reversed to correct them.</p><div className="panel-head journal-register-head"><div><h2>Journal register</h2><p>Latest entries in the selected date range (maximum 500).</p></div><span className="pill">{journals.length} entries</span></div><div className="table-wrap"><table><thead><tr><th>DATE</th><th>ENTRY NO.</th><th>DESCRIPTION</th><th>STATUS</th><th className="right">AMOUNT</th></tr></thead><tbody>{journals.map(j=><tr key={j.id}><td>{j.entryDate}</td><td className="mono">{j.entryNumber}</td><td>{j.memo}</td><td><span className="type-pill">{j.status}</span></td><td className="right mono">{money(j.amount)}</td></tr>)}</tbody></table>{!journals.length && <div className="empty">No journal entries in this period.</div>}</div></section>}
         {!["Dashboard","Accounting","Profit & Loss","Trial Balance","Balance Sheet"].includes(page) && <section className="panel coming-soon"><div className="coming-icon"><Boxes size={26}/></div><h2>{page} module</h2><p>This module is scheduled for a later development milestone. Accounting reports are available now.</p></section>}
         <footer>ERPOWN <span>·</span> Local-first business management <span>·</span> All amounts in IDR</footer>
       </section>
