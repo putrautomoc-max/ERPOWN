@@ -1,0 +1,96 @@
+import { useEffect, useMemo, useState } from "react";
+import { invoke } from "@tauri-apps/api/core";
+import { Bar, BarChart, CartesianGrid, ResponsiveContainer, Tooltip, XAxis, YAxis } from "recharts";
+import { Activity, ArrowDownLeft, ArrowUpRight, BookOpen, Boxes, BriefcaseBusiness, ChartNoAxesCombined, ChevronDown, CircleHelp, FileChartColumn, FileText, LayoutDashboard, Package, Plus, RefreshCw, Search, Settings, ShoppingCart, Wallet } from "lucide-react";
+
+type Summary = { revenue: number; expenses: number; net_profit: number; margin: number; months: { month: string; revenue: number; expenses: number }[] };
+type Account = { id: number; code: string; name: string; account_type: string; normal_balance: string };
+type ReportRow = { code: string; name: string; amount: number };
+const money = (n: number) => new Intl.NumberFormat("id-ID", { style: "currency", currency: "IDR", maximumFractionDigits: 0 }).format(n || 0);
+const today = new Date();
+const monthStart = new Date(today.getFullYear(), today.getMonth(), 1).toISOString().slice(0,10);
+const dateEnd = today.toISOString().slice(0,10);
+
+export default function App() {
+  const [page, setPage] = useState("Dashboard");
+  const [start, setStart] = useState(monthStart);
+  const [end, setEnd] = useState(dateEnd);
+  const [summary, setSummary] = useState<Summary>({ revenue: 0, expenses: 0, net_profit: 0, margin: 0, months: [] });
+  const [accounts, setAccounts] = useState<Account[]>([]);
+  const [report, setReport] = useState<ReportRow[]>([]);
+  const [loading, setLoading] = useState(false);
+  const [message, setMessage] = useState("");
+  const [search, setSearch] = useState("");
+  const [showJournal, setShowJournal] = useState(false);
+  const [memo, setMemo] = useState("");
+  const [entryDate, setEntryDate] = useState(dateEnd);
+  const [debitAccount, setDebitAccount] = useState("");
+  const [creditAccount, setCreditAccount] = useState("");
+  const [amount, setAmount] = useState("100000");
+
+  const refresh = async () => {
+    setLoading(true); setMessage("");
+    try {
+      const s = await invoke<Summary>("get_dashboard", { startDate: start, endDate: end });
+      setSummary(s);
+      const a = await invoke<Account[]>("list_accounts");
+      setAccounts(a);
+      if (!debitAccount && a.length) setDebitAccount(String(a.find(x => x.account_type === "ASSET")?.id ?? a[0].id));
+      if (!creditAccount && a.length) setCreditAccount(String(a.find(x => x.account_type === "INCOME")?.id ?? a[0].id));
+      if (page === "Profit & Loss") setReport(await invoke<ReportRow[]>("get_profit_loss", { startDate: start, endDate: end }));
+      if (page === "Trial Balance") setReport(await invoke<ReportRow[]>("get_trial_balance", { startDate: start, endDate: end }));
+      if (page === "Balance Sheet") setReport(await invoke<ReportRow[]>("get_balance_sheet", { endDate: end }));
+    } catch (e) { setMessage(String(e)); }
+    finally { setLoading(false); }
+  };
+  useEffect(() => { void refresh(); }, [page, start, end]);
+  const filteredAccounts = useMemo(() => accounts.filter(a => (a.code + " " + a.name).toLowerCase().includes(search.toLowerCase())), [accounts, search]);
+
+  const postJournal = async (e: React.FormEvent) => {
+    e.preventDefault();
+    try {
+      await invoke("create_and_post_journal", { entryDate, memo, debitAccountId: Number(debitAccount), creditAccountId: Number(creditAccount), amount: Number(amount) });
+      setShowJournal(false); setMemo(""); setMessage("Journal entry berhasil diposting."); await refresh();
+    } catch (err) { setMessage(String(err)); }
+  };
+
+  const nav = [
+    { group: "WORKSPACE", items: [{ name: "Dashboard", icon: LayoutDashboard }, { name: "Accounting", icon: Wallet }, { name: "Profit & Loss", icon: FileChartColumn }, { name: "Trial Balance", icon: BookOpen }, { name: "Balance Sheet", icon: ChartNoAxesCombined }] },
+    { group: "OPERATIONS", items: [{ name: "Sales", icon: ShoppingCart }, { name: "Purchasing", icon: Package }, { name: "Inventory", icon: Boxes }, { name: "Expenses", icon: ArrowDownLeft }, { name: "Assets & HR", icon: BriefcaseBusiness }] },
+  ];
+  const isReport = ["Profit & Loss", "Trial Balance", "Balance Sheet"].includes(page);
+  const title = page === "Dashboard" ? "Business overview" : page;
+  return <div className="app-shell">
+    <aside className="sidebar">
+      <div className="brand"><div className="brand-mark">E</div><div><strong>ERPOWN</strong><small>BUSINESS SUITE</small></div></div>
+      <div className="company-switch"><div className="company-icon">BN</div><div><b>My Company</b><small>Indonesia · IDR</small></div><ChevronDown size={15}/></div>
+      {nav.map(group => <div className="nav-group" key={group.group}><small>{group.group}</small>{group.items.map(item => <button key={item.name} className={page === item.name ? "nav-item active" : "nav-item"} onClick={() => setPage(item.name)}><item.icon size={17}/><span>{item.name}</span></button>)}</div>)}
+      <div className="sidebar-bottom"><button className="nav-item"><Settings size={17}/>Settings</button><div className="profile"><div className="avatar">AD</div><div><b>Administrator</b><small>Local workspace</small></div></div></div>
+    </aside>
+    <main className="main">
+      <header className="topbar"><div className="crumb">Workspace <span>/</span> {page}</div><div className="top-actions"><span className="offline"><i/> Offline-ready</span><button className="icon-btn" onClick={() => void refresh()} title="Refresh"><RefreshCw size={17}/></button><div className="avatar">AD</div></div></header>
+      <section className="content">
+        <div className="page-heading"><div><div className="eyebrow">FINANCE & OPERATIONS</div><h1>{title}</h1><p>{page === "Dashboard" ? "Ringkasan performa keuangan bisnis Anda." : "Monitor and manage your business records."}</p></div><div className="heading-actions"><button className="btn secondary" onClick={() => window.print()}><FileText size={16}/> Export PDF</button><button className="btn primary" onClick={() => setShowJournal(true)}><Plus size={17}/> New Journal</button></div></div>
+        <div className="filters"><label>FROM<input type="date" value={start} onChange={e => setStart(e.target.value)}/></label><label>TO<input type="date" value={end} onChange={e => setEnd(e.target.value)}/></label><button className="btn secondary small" onClick={() => void refresh()}><RefreshCw size={14}/> Apply filters</button><span className="updated">{loading ? "Updating…" : "Local database"}</span></div>
+        {message && <div className="notice" role="status">{message}<button onClick={() => setMessage("")}>×</button></div>}
+        {page === "Dashboard" && <>
+          <div className="kpi-grid">
+            <Kpi label="TOTAL REVENUE" value={money(summary.revenue)} delta="Posted income accounts" icon={<ArrowUpRight/>} tone="green"/>
+            <Kpi label="TOTAL EXPENSES" value={money(summary.expenses)} delta="Posted expense accounts" icon={<ArrowDownLeft/>} tone="orange"/>
+            <Kpi label="NET PROFIT" value={money(summary.net_profit)} delta="Revenue less expenses" icon={<Wallet/>} tone="blue"/>
+            <Kpi label="PROFIT MARGIN" value={summary.margin.toFixed(1)+"%"} delta="Net profit / revenue" icon={<Activity/>} tone="purple"/>
+          </div>
+          <div className="dashboard-grid"><section className="panel chart-panel"><div className="panel-head"><div><h2>Revenue vs Expenses</h2><p>Monthly financial performance</p></div><span className="pill">IDR</span></div><div className="chart"><ResponsiveContainer width="100%" height="100%"><BarChart data={summary.months}><CartesianGrid strokeDasharray="3 3" vertical={false} stroke="#edf0f4"/><XAxis dataKey="month" axisLine={false} tickLine={false} tick={{fill:"#8792a2",fontSize:11}}/><YAxis axisLine={false} tickLine={false} tick={{fill:"#8792a2",fontSize:11}} tickFormatter={v => v >= 1000000 ? (v/1000000).toFixed(0)+"m" : String(v)}/><Tooltip formatter={(v) => money(Number(v))}/><Bar dataKey="revenue" name="Revenue" fill="#277d67" radius={[5,5,0,0]}/><Bar dataKey="expenses" name="Expenses" fill="#e7a45b" radius={[5,5,0,0]}/></BarChart></ResponsiveContainer></div></section>
+          <section className="panel insight-panel"><div className="panel-head"><div><h2>Financial snapshot</h2><p>Selected reporting period</p></div><ChartNoAxesCombined size={18}/></div><div className="snapshot"><span>Net result</span><strong className={summary.net_profit >= 0 ? "positive" : "negative"}>{money(summary.net_profit)}</strong></div><div className="progress-row"><span>Revenue</span><b>{money(summary.revenue)}</b></div><div className="progress"><i style={{width:"100%"}}/></div><div className="progress-row"><span>Expenses ratio</span><b>{summary.revenue ? (summary.expenses/summary.revenue*100).toFixed(1)+"%" : "—"}</b></div><div className="progress"><i className="expense-progress" style={{width:Math.min(100, summary.revenue ? summary.expenses/summary.revenue*100 : 0)+"%"}}/></div><div className="insight-foot"><CircleHelp size={15}/> Figures include posted journal entries only.</div></section></div>
+          <section className="panel table-panel"><div className="panel-head"><div><h2>Chart of Accounts</h2><p>Account structure in your local company</p></div><div className="searchbox"><Search size={15}/><input placeholder="Search accounts…" value={search} onChange={e => setSearch(e.target.value)}/></div></div><div className="table-wrap"><table><thead><tr><th>ACCOUNT CODE</th><th>ACCOUNT NAME</th><th>TYPE</th><th>NORMAL BALANCE</th></tr></thead><tbody>{filteredAccounts.map(a => <tr key={a.id}><td className="mono">{a.code}</td><td>{a.name}</td><td><span className="type-pill">{a.account_type}</span></td><td>{a.normal_balance}</td></tr>)}</tbody></table>{!filteredAccounts.length && <div className="empty">No accounts found.</div>}</div></section>
+        </>}
+        {isReport && <section className="panel table-panel report-panel"><div className="panel-head"><div><h2>{page}</h2><p>Reporting period: {start} — {end}</p></div><span className="pill">IDR</span></div><div className="table-wrap"><table><thead><tr><th>ACCOUNT</th><th>DESCRIPTION</th><th className="right">BALANCE</th></tr></thead><tbody>{report.map((r,i) => <tr key={r.code+i}><td className="mono">{r.code}</td><td>{r.name}</td><td className="right mono">{money(r.amount)}</td></tr>)}</tbody><tfoot><tr><td colSpan={2}>TOTAL</td><td className="right mono">{money(report.reduce((n,r)=>n+r.amount,0))}</td></tr></tfoot></table>{!report.length && <div className="empty">No posted transactions in this period. Add a journal entry to populate the report.</div>}</div></section>}
+        {page === "Accounting" && <section className="panel table-panel"><div className="panel-head"><div><h2>Accounting workspace</h2><p>Maintain a balanced, auditable general ledger.</p></div><button className="btn primary" onClick={() => setShowJournal(true)}><Plus size={16}/> Create journal</button></div><div className="accounting-cards"><button onClick={() => setPage("Trial Balance")}><BookOpen/>Trial Balance</button><button onClick={() => setPage("Profit & Loss")}><FileChartColumn/>Profit & Loss</button><button onClick={() => setPage("Balance Sheet")}><ChartNoAxesCombined/>Balance Sheet</button></div><p className="muted">Only posted journal entries affect financial statements. Posted entries are immutable and must be reversed to correct them.</p></section>}
+        {!["Dashboard","Accounting","Profit & Loss","Trial Balance","Balance Sheet"].includes(page) && <section className="panel coming-soon"><div className="coming-icon"><Boxes size={26}/></div><h2>{page} module</h2><p>This module is scheduled for a later development milestone. Accounting reports are available now.</p></section>}
+        <footer>ERPOWN <span>·</span> Local-first business management <span>·</span> All amounts in IDR</footer>
+      </section>
+    </main>
+    {showJournal && <div className="modal-backdrop" onMouseDown={e => {if(e.target===e.currentTarget)setShowJournal(false)}}><form className="modal" onSubmit={postJournal}><div className="modal-head"><div><div className="eyebrow">GENERAL LEDGER</div><h2>New journal entry</h2></div><button type="button" className="icon-btn" onClick={() => setShowJournal(false)}>×</button></div><label>ENTRY DATE<input type="date" value={entryDate} onChange={e=>setEntryDate(e.target.value)} required/></label><label>DESCRIPTION<input value={memo} onChange={e=>setMemo(e.target.value)} placeholder="e.g. Initial capital, cash sale…" required/></label><div className="form-grid"><label>DEBIT ACCOUNT<select value={debitAccount} onChange={e=>setDebitAccount(e.target.value)} required>{accounts.map(a=><option key={a.id} value={a.id}>{a.code} — {a.name}</option>)}</select></label><label>CREDIT ACCOUNT<select value={creditAccount} onChange={e=>setCreditAccount(e.target.value)} required>{accounts.map(a=><option key={a.id} value={a.id}>{a.code} — {a.name}</option>)}</select></label></div><label>AMOUNT (IDR)<input type="number" min="1" step="1" value={amount} onChange={e=>setAmount(e.target.value)} required/></label><div className="balanced-note"><span>Debit = Credit</span><b>{money(Number(amount)||0)}</b></div><div className="modal-actions"><button type="button" className="btn secondary" onClick={()=>setShowJournal(false)}>Cancel</button><button className="btn primary" type="submit">Post journal</button></div></form></div>}
+  </div>;
+}
+function Kpi({label,value,delta,icon,tone}:{label:string;value:string;delta:string;icon:React.ReactNode;tone:string}) { return <div className="kpi-card"><div className="kpi-top"><span>{label}</span><i className={"kpi-icon "+tone}>{icon}</i></div><strong>{value}</strong><small>{delta}</small></div>; }
