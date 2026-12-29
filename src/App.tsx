@@ -60,6 +60,7 @@ export default function App() {
       setSummary(s);
       const a = await invoke<Account[]>("list_accounts");
       setAccounts(a);
+      if (!paymentAccount && a.length) setPaymentAccount(String(a.find(x => x.code === "1100")?.id ?? a[0].id));
       if (!debitAccount && a.length) setDebitAccount(String(a.find(x => x.account_type === "ASSET")?.id ?? a[0].id));
       if (!creditAccount && a.length) setCreditAccount(String(a.find(x => x.account_type === "INCOME")?.id ?? a[0].id));
       if (page === "Profit & Loss") setReport(await invoke<ReportRow[]>("get_profit_loss", { startDate: start, endDate: end }));
@@ -67,12 +68,14 @@ export default function App() {
       if (page === "Balance Sheet") setReport(await invoke<ReportRow[]>("get_balance_sheet", { endDate: end }));
       if (page === "Accounting") setJournals(await invoke<JournalEntry[]>("list_journal_entries", { startDate: start, endDate: end }));
       if (page === "Sales") {
-        const [cs, inv] = await Promise.all([
+        const [cs, inv, pays] = await Promise.all([
           invoke<Customer[]>("list_customers"),
-          invoke<SalesInvoice[]>("list_sales_invoices", { startDate: start, endDate: end })
+          invoke<SalesInvoice[]>("list_sales_invoices", { startDate: start, endDate: end }),
+          invoke<CustomerPayment[]>("list_customer_payments", { startDate: start, endDate: end })
         ]);
-        setCustomers(cs); setInvoices(inv);
-        if (!invoiceCustomer && cs.length) setInvoiceCustomer(String(cs[0].id));\n        if (!paymentAccount && accounts.length) setPaymentAccount(String(accounts.find(a=>a.code==="1100")?.id ?? accounts[0].id));\n        if (!paymentInvoice && inv.some(x=>x.status==="POSTED" && x.totalIdr>x.paidIdr)) setPaymentInvoice(String(inv.find(x=>x.status==="POSTED" && x.totalIdr>x.paidIdr)!.id));
+        setCustomers(cs); setInvoices(inv); setPayments(pays);
+        if (!invoiceCustomer && cs.length) setInvoiceCustomer(String(cs[0].id));
+        if (!paymentInvoice && inv.some(x=>x.status==="POSTED" && x.totalIdr>x.paidIdr)) setPaymentInvoice(String(inv.find(x=>x.status==="POSTED" && x.totalIdr>x.paidIdr)!.id));
       }
     } catch (e) { setMessage(String(e)); }
     finally { setLoading(false); }
