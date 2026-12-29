@@ -105,34 +105,81 @@ export default function App() {
   const saveCustomer = async (e: React.FormEvent) => {
     e.preventDefault();
     try {
-      await invoke("create_customer", { name: customerName, email: customerEmail || null, phone: customerPhone || null, address: null });
-      setCustomerName(""); setCustomerEmail(""); setCustomerPhone("");
-      setMessage("Customer saved."); await refresh();
-    } catch (e) { setMessage(String(e)); }
+      await invoke("create_customer", {
+        name: customerName,
+        email: customerEmail || null,
+        phone: customerPhone || null,
+        address: null
+      });
+      setCustomerName("");
+      setCustomerEmail("");
+      setCustomerPhone("");
+      setMessage("Customer saved.");
+      await refresh();
+    } catch (error) {
+      setMessage(String(error));
+    }
   };
+
   const postInvoice = async (e: React.FormEvent) => {
     e.preventDefault();
     try {
-      await invoke("create_sales_invoice", { customerId:Number(invoiceCustomer), invoiceDate, dueDate:dueDate || null, description:invoiceDescription, qtyMilli:Math.round(Number(invoiceQty)*1000), unitPriceIdr:Number(invoicePrice), taxIdr:Number(invoiceTax) });
-      setShowInvoice(false); setInvoiceDescription(""); setMessage("Sales invoice posted to the general ledger."); await refresh();
-    } catch (e) { setMessage(String(e)); }
+      await invoke("create_sales_invoice", {
+        customerId: Number(invoiceCustomer),
+        invoiceDate,
+        dueDate: dueDate || null,
+        description: invoiceDescription,
+        qtyMilli: Math.round(Number(invoiceQty) * 1000),
+        unitPriceIdr: Number(invoicePrice),
+        taxIdr: Number(invoiceTax)
+      });
+      setShowInvoice(false);
+      setInvoiceDescription("");
+      setMessage("Sales invoice posted to the general ledger.");
+      await refresh();
+    } catch (error) {
+      setMessage(String(error));
+    }
   };
-
 
   const postExpense = async (e: React.FormEvent) => {
     e.preventDefault();
     try {
-      await invoke("create_and_post_expense", { expenseDate, description:expenseDescription, accountId:Number(expenseAccount), amountIdr:Number(expenseAmount), paymentAccountId:Number(expensePaymentAccount) });
-      setShowExpense(false); setExpenseDescription(""); setExpenseAmount(""); setMessage("Expense posted to the general ledger."); await refresh();
-    } catch (e) { setMessage(String(e)); }
+      await invoke("create_and_post_expense", {
+        expenseDate,
+        description: expenseDescription,
+        accountId: Number(expenseAccount),
+        amountIdr: Number(expenseAmount),
+        paymentAccountId: Number(expensePaymentAccount)
+      });
+      setShowExpense(false);
+      setExpenseDescription("");
+      setExpenseAmount("");
+      setMessage("Expense posted to the general ledger.");
+      await refresh();
+    } catch (error) {
+      setMessage(String(error));
+    }
   };
 
   const receivePayment = async (e: React.FormEvent) => {
     e.preventDefault();
     try {
-      await invoke("receive_customer_payment", { invoiceId:Number(paymentInvoice), paymentDate, amountIdr:Number(paymentAmount), paymentAccountId:Number(paymentAccount), reference:paymentReference || null });
-      setShowPayment(false); setPaymentAmount(""); setPaymentReference(""); setMessage("Customer payment received and posted to the general ledger."); await refresh();
-    } catch (e) { setMessage(String(e)); }
+      await invoke("receive_customer_payment", {
+        invoiceId: Number(paymentInvoice),
+        paymentDate,
+        amountIdr: Number(paymentAmount),
+        paymentAccountId: Number(paymentAccount),
+        reference: paymentReference || null
+      });
+      setShowPayment(false);
+      setPaymentAmount("");
+      setPaymentReference("");
+      setMessage("Customer payment received and posted to the general ledger.");
+      await refresh();
+    } catch (error) {
+      setMessage(String(error));
+    }
   };
 
   const reverseJournal = async (entry: JournalEntry) => {
