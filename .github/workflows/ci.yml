@@ -5,7 +5,7 @@ on:
     branches:
       - rusterp-foundation
 concurrency:
-  group: erpown-ci
+  group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
 permissions:
   contents: read
