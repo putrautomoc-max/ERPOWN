@@ -12,9 +12,11 @@ jobs:
   frontend:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-        with:
-          ref: rusterp-foundation
+      - name: Download source archive
+        run: |
+          curl -L https://github.com/putrautomoc-max/ERPOWN/archive/refs/heads/rusterp-foundation.zip -o source.zip
+          unzip -q source.zip
+          cp -R ERPOWN-rusterp-foundation/. .
       - uses: actions/setup-node@v4
         with:
           node-version: 22
@@ -23,9 +25,12 @@ jobs:
   rust-windows:
     runs-on: windows-latest
     steps:
-      - uses: actions/checkout@v4
-        with:
-          ref: rusterp-foundation
+      - name: Download source archive
+        shell: pwsh
+        run: |
+          Invoke-WebRequest -Uri "https://github.com/putrautomoc-max/ERPOWN/archive/refs/heads/rusterp-foundation.zip" -OutFile source.zip
+          Expand-Archive source.zip -DestinationPath source
+          Copy-Item "source/ERPOWN-rusterp-foundation/*" -Destination "." -Recurse -Force
       - uses: dtolnay/rust-toolchain@stable
       - uses: actions/setup-node@v4
         with:
