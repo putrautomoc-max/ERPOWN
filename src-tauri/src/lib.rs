@@ -139,23 +139,52 @@ fn get_dashboard(app:tauri::AppHandle,start_date:String,end_date:String)->AppRes
 #[tauri::command]
 fn get_profit_loss(app:tauri::AppHandle,start_date:String,end_date:String)->AppResult<Vec<ReportRow>>{
     let c=match connect(&app){Ok(v)=>v,Err(e)=>return err(e)};
-    report_rows(&c,"SELECT a.code,a.name,CASE WHEN a.account_type='INCOME' THEN COALESCE(SUM(jl.credit_idr-jl.debit_idr),0) ELSE COALESCE(SUM(jl.debit_idr-jl.credit_idr),0) END FROM accounts a LEFT JOIN journal_lines jl ON jl.account_id=a.id LEFT JOIN journal_entries je ON je.id=jl.journal_entry_id AND je.status='POSTED' AND je.entry_date BETWEEN ?1 AND ?2 WHERE a.company_id=1 AND a.is_group=0 AND a.account_type IN ('INCOME','EXPENSE') GROUP BY a.id ORDER BY a.code",params![start_date,end_date]).map_err(|e|e.to_string())
+    report_rows(&c,"SELECT a.code,a.name,CASE WHEN a.account_type='INCOME' THEN COALESCE(SUM(CASE WHEN je.id IS NOT NULL THEN jl.credit_idr-jl.debit_idr ELSE 0 END),0) ELSE COALESCE(SUM(CASE WHEN je.id IS NOT NULL THEN jl.debit_idr-jl.credit_idr ELSE 0 END),0) END FROM accounts a LEFT JOIN journal_lines jl ON jl.account_id=a.id LEFT JOIN journal_entries je ON je.id=jl.journal_entry_id AND je.status='POSTED' AND je.entry_date BETWEEN ?1 AND ?2 WHERE a.company_id=1 AND a.is_group=0 AND a.account_type IN ('INCOME','EXPENSE') GROUP BY a.id ORDER BY a.code",params![start_date,end_date]).map_err(|e|e.to_string())
 }
 #[tauri::command]
 fn get_trial_balance(app:tauri::AppHandle,start_date:String,end_date:String)->AppResult<Vec<ReportRow>>{
     let c=match connect(&app){Ok(v)=>v,Err(e)=>return err(e)};
-    report_rows(&c,"SELECT a.code,a.name,COALESCE(SUM(jl.debit_idr-jl.credit_idr),0) FROM accounts a LEFT JOIN journal_lines jl ON jl.account_id=a.id LEFT JOIN journal_entries je ON je.id=jl.journal_entry_id AND je.status='POSTED' AND je.entry_date BETWEEN ?1 AND ?2 WHERE a.company_id=1 AND a.is_group=0 GROUP BY a.id ORDER BY a.code",params![start_date,end_date]).map_err(|e|e.to_string())
+    report_rows(&c,"SELECT a.code,a.name,COALESCE(SUM(CASE WHEN je.id IS NOT NULL THEN jl.debit_idr-jl.credit_idr ELSE 0 END),0) FROM accounts a LEFT JOIN journal_lines jl ON jl.account_id=a.id LEFT JOIN journal_entries je ON je.id=jl.journal_entry_id AND je.status='POSTED' AND je.entry_date BETWEEN ?1 AND ?2 WHERE a.company_id=1 AND a.is_group=0 GROUP BY a.id ORDER BY a.code",params![start_date,end_date]).map_err(|e|e.to_string())
 }
 #[tauri::command]
 fn get_balance_sheet(app:tauri::AppHandle,end_date:String)->AppResult<Vec<ReportRow>>{
     let c=match connect(&app){Ok(v)=>v,Err(e)=>return err(e)};
-    report_rows(&c,"SELECT a.code,a.name,CASE WHEN a.normal_balance='DEBIT' THEN COALESCE(SUM(jl.debit_idr-jl.credit_idr),0) ELSE COALESCE(SUM(jl.credit_idr-jl.debit_idr),0) END FROM accounts a LEFT JOIN journal_lines jl ON jl.account_id=a.id LEFT JOIN journal_entries je ON je.id=jl.journal_entry_id AND je.status='POSTED' AND je.entry_date<=?1 WHERE a.company_id=1 AND a.is_group=0 AND a.account_type IN ('ASSET','LIABILITY','EQUITY') GROUP BY a.id ORDER BY a.code",[end_date]).map_err(|e|e.to_string())
+    report_rows(&c,"SELECT a.code,a.name,CASE WHEN a.normal_balance='DEBIT' THEN COALESCE(SUM(CASE WHEN je.id IS NOT NULL THEN jl.debit_idr-jl.credit_idr ELSE 0 END),0) ELSE COALESCE(SUM(CASE WHEN je.id IS NOT NULL THEN jl.credit_idr-jl.debit_idr ELSE 0 END),0) END FROM accounts a LEFT JOIN journal_lines jl ON jl.account_id=a.id LEFT JOIN journal_entries je ON je.id=jl.journal_entry_id AND je.status='POSTED' AND je.entry_date<=?1 WHERE a.company_id=1 AND a.is_group=0 AND a.account_type IN ('ASSET','LIABILITY','EQUITY') GROUP BY a.id ORDER BY a.code",[end_date]).map_err(|e|e.to_string())
+}
+
+#[tauri::command]
+fn get_general_ledger(app:tauri::AppHandle,account_id:i64,start_date:String,end_date:String)->AppResult<Vec<ReportRow>>{
+    if NaiveDate::parse_from_str(&start_date,"%Y-%m-%d").is_err()||NaiveDate::parse_from_str(&end_date,"%Y-%m-%d").is_err()||start_date>end_date{return Err("Rentang tanggal tidak valid.".into())}
+    let c=match connect(&app){Ok(v)=>v,Err(e)=>return err(e)};
+    let mut stmt=match c.prepare("SELECT je.entry_number,COALESCE(je.memo,''),jl.debit_idr-jl.credit_idr FROM journal_lines jl JOIN journal_entries je ON je.id=jl.journal_entry_id WHERE je.company_id=1 AND je.status='POSTED' AND jl.account_id=?1 AND je.entry_date BETWEEN ?2 AND ?3 ORDER BY je.entry_date,je.id,jl.id"){Ok(v)=>v,Err(e)=>return err(e.into())};
+    stmt.query_map(params![account_id,start_date,end_date],|r|Ok(ReportRow{code:r.get(0)?,name:r.get(1)?,amount:r.get(2)?})).and_then(|rows|rows.collect()).map_err(|e|e.to_string())
+}
+
+#[tauri::command]
+fn reverse_journal(app:tauri::AppHandle,entry_id:i64,reason:String)->AppResult<i64>{
+    if reason.trim().is_empty(){return Err("Alasan pembalikan wajib diisi.".into())}
+    let mut c=match connect(&app){Ok(v)=>v,Err(e)=>return err(e)};
+    let tx=match c.transaction(){Ok(v)=>v,Err(e)=>return err(e.into())};
+    let (company_id,entry_date,status):(i64,String,String)=match tx.query_row("SELECT company_id,entry_date,status FROM journal_entries WHERE id=?1",[entry_id],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?))){Ok(v)=>v,Err(e)=>return err(e.into())};
+    if status!="POSTED"{return Err("Hanya jurnal berstatus POSTED yang dapat dibalik.".into())}
+    let seq:i64=match tx.query_row("SELECT COUNT(*)+1 FROM journal_entries WHERE company_id=?1",[company_id],|r|r.get(0)){Ok(v)=>v,Err(e)=>return err(e.into())};
+    let number=format!("RV-{:06}",seq);
+    if let Err(e)=tx.execute("INSERT INTO journal_entries(company_id,entry_number,entry_date,memo,status,reversal_of) VALUES(?1,?2,?3,?4,'DRAFT',?5)",params![company_id,number,entry_date,format!("Reversal of entry #{}: {}",entry_id,reason.trim()),entry_id]){return err(e.into())}
+    let reversal_id=tx.last_insert_rowid();
+    if let Err(e)=tx.execute("INSERT INTO journal_lines(journal_entry_id,account_id,description,debit_idr,credit_idr) SELECT ?1,account_id,?2,credit_idr,debit_idr FROM journal_lines WHERE journal_entry_id=?3",params![reversal_id,reason.trim(),entry_id]){return err(e.into())}
+    let (debit,credit):(i64,i64)=match tx.query_row("SELECT COALESCE(SUM(debit_idr),0),COALESCE(SUM(credit_idr),0) FROM journal_lines WHERE journal_entry_id=?1",[reversal_id],|r|Ok((r.get(0)?,r.get(1)?))){Ok(v)=>v,Err(e)=>return err(e.into())};
+    if debit==0||debit!=credit{return Err("Jurnal pembalik tidak seimbang.".into())}
+    if let Err(e)=tx.execute("UPDATE journal_entries SET status='REVERSED' WHERE id=?1",[entry_id]){return err(e.into())}
+    if let Err(e)=tx.execute("UPDATE journal_entries SET status='POSTED',posted_at=CURRENT_TIMESTAMP WHERE id=?1",[reversal_id]){return err(e.into())}
+    if let Err(e)=tx.execute("INSERT INTO audit_events(company_id,event_type,entity_type,entity_id,details_json) VALUES(?1,'JOURNAL_REVERSED','journal_entry',?2,?3)",params![company_id,entry_id,format!("{{\\"reversal_id\\":{},\\"reason\\":\\"{}\\"}}",reversal_id,reason.trim().replace('\\"',"'"))]){return err(e.into())}
+    if let Err(e)=tx.commit(){return err(e.into())}
+    Ok(reversal_id)
 }
 
 pub fn run(){
     tauri::Builder::default()
-      .setup(|app| { initialize(&app.handle()).map_err(|e| Box::<dyn std::error::Error>::from(e.to_string()))?; Ok(()) })
-      .invoke_handler(tauri::generate_handler![list_accounts,create_and_post_journal,get_dashboard,get_profit_loss,get_trial_balance,get_balance_sheet])
+      .setup(|app| { initialize(app.handle()).map_err(|e| std::io::Error::other(e.to_string()))?; Ok(()) })
+      .invoke_handler(tauri::generate_handler![list_accounts,create_and_post_journal,get_dashboard,get_profit_loss,get_trial_balance,get_balance_sheet,get_general_ledger,reverse_journal])
       .run(tauri::generate_context!())
       .expect("error while running ERPOWN");
 }
