@@ -188,7 +188,9 @@ fn reverse_journal(app:tauri::AppHandle,entry_id:i64,reason:String)->AppResult<i
     let mut c=match connect(&app){Ok(v)=>v,Err(e)=>return err(e)};
     let tx=match c.transaction(){Ok(v)=>v,Err(e)=>return err(e.into())};
     let (company_id,entry_date,status):(i64,String,String)=match tx.query_row("SELECT company_id,entry_date,status FROM journal_entries WHERE id=?1",[entry_id],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?))){Ok(v)=>v,Err(e)=>return err(e.into())};
-    if status!="POSTED"{return Err("Hanya jurnal berstatus POSTED yang dapat dibalik.".into())}\n    let linked:i64=match tx.query_row("SELECT (SELECT COUNT(*) FROM sales_invoices WHERE journal_entry_id=?1)+(SELECT COUNT(*) FROM customer_payments WHERE journal_entry_id=?1)",[entry_id],|r|r.get(0)){Ok(v)=>v,Err(e)=>return err(e.into())};\n    if linked>0{return Err("Jurnal yang berasal dari faktur atau penerimaan harus dibatalkan melalui alur dokumen terkait.".into())}
+    if status!="POSTED"{return Err("Hanya jurnal berstatus POSTED yang dapat dibalik.".into())}
+    let linked:i64=match tx.query_row("SELECT (SELECT COUNT(*) FROM sales_invoices WHERE journal_entry_id=?1)+(SELECT COUNT(*) FROM customer_payments WHERE journal_entry_id=?1)",[entry_id],|r|r.get(0)){Ok(v)=>v,Err(e)=>return err(e.into())};
+    if linked>0{return Err("Jurnal yang berasal dari faktur atau penerimaan harus dibatalkan melalui alur dokumen terkait.".into())}
     let seq:i64=match tx.query_row("SELECT COUNT(*)+1 FROM journal_entries WHERE company_id=?1",[company_id],|r|r.get(0)){Ok(v)=>v,Err(e)=>return err(e.into())};
     let number=format!("RV-{:06}",seq);
     if let Err(e)=tx.execute("INSERT INTO journal_entries(company_id,entry_number,entry_date,memo,status,reversal_of) VALUES(?1,?2,?3,?4,'DRAFT',?5)",params![company_id,number,entry_date,format!("Reversal of entry #{}: {}",entry_id,reason.trim()),entry_id]){return err(e.into())}
@@ -295,7 +297,8 @@ fn receive_customer_payment(app:tauri::AppHandle,invoice_id:i64,payment_date:Str
     let tx=match c.transaction(){Ok(v)=>v,Err(e)=>return err(e.into())};
     let (total,status,invoice_no,invoice_date):(i64,String,String,String)=match tx.query_row("SELECT total_idr,status,invoice_number,invoice_date FROM sales_invoices WHERE id=?1 AND company_id=1",[invoice_id],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?))){Ok(v)=>v,Err(e)=>return err(e.into())};
     let paid:i64=match tx.query_row("SELECT COALESCE(SUM(amount_idr),0) FROM customer_payments WHERE invoice_id=?1",[invoice_id],|r|r.get(0)){Ok(v)=>v,Err(e)=>return err(e.into())};
-    if status!="POSTED"{return Err("Pembayaran hanya dapat diterima untuk faktur POSTED.".into())}\n    if payment_date<invoice_date{return Err("Tanggal pembayaran tidak boleh sebelum tanggal faktur.".into())}
+    if status!="POSTED"{return Err("Pembayaran hanya dapat diterima untuk faktur POSTED.".into())}
+    if payment_date<invoice_date{return Err("Tanggal pembayaran tidak boleh sebelum tanggal faktur.".into())}
     let outstanding=total-paid;
     if amount_idr>outstanding{return Err(format!("Pembayaran melebihi sisa tagihan {}.",outstanding))}
     let valid:i64=match tx.query_row("SELECT COUNT(*) FROM accounts WHERE id=?1 AND company_id=1 AND is_active=1 AND is_group=0 AND account_type='ASSET' AND code<>'1200'",[payment_account_id],|r|r.get(0)){Ok(v)=>v,Err(e)=>return err(e.into())};
