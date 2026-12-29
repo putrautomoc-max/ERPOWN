@@ -319,10 +319,48 @@ fn receive_customer_payment(app:tauri::AppHandle,invoice_id:i64,payment_date:Str
     Ok(journal_id)
 }
 
+
+#[derive(Serialize)]
+#[serde(rename_all="camelCase")]
+struct ExpenseRow { id:i64, expense_number:String, expense_date:String, description:String, account_name:String, amount_idr:i64, status:String }
+
+#[tauri::command]
+fn list_expenses(app:tauri::AppHandle,start_date:String,end_date:String)->AppResult<Vec<ExpenseRow>>{
+    if NaiveDate::parse_from_str(&start_date,"%Y-%m-%d").is_err()||NaiveDate::parse_from_str(&end_date,"%Y-%m-%d").is_err()||start_date>end_date{return Err("Rentang tanggal tidak valid.".into())}
+    let c=match connect(&app){Ok(v)=>v,Err(e)=>return err(e)};
+    let mut stmt=match c.prepare("SELECT e.id,e.expense_number,e.expense_date,e.description,a.name,e.amount_idr,e.status FROM expenses e JOIN accounts a ON a.id=e.account_id WHERE e.company_id=1 AND e.expense_date BETWEEN ?1 AND ?2 ORDER BY e.expense_date DESC,e.id DESC LIMIT 500"){Ok(v)=>v,Err(e)=>return err(e.into())};
+    stmt.query_map(params![start_date,end_date],|r|Ok(ExpenseRow{id:r.get(0)?,expense_number:r.get(1)?,expense_date:r.get(2)?,description:r.get(3)?,account_name:r.get(4)?,amount_idr:r.get(5)?,status:r.get(6)?})).and_then(|rows|rows.collect()).map_err(|e|e.to_string())
+}
+
+#[tauri::command]
+fn create_and_post_expense(app:tauri::AppHandle,expense_date:String,description:String,account_id:i64,amount_idr:i64,payment_account_id:i64)->AppResult<i64>{
+    if NaiveDate::parse_from_str(&expense_date,"%Y-%m-%d").is_err(){return Err("Tanggal pengeluaran tidak valid.".into())}
+    if description.trim().is_empty()||amount_idr<=0{return Err("Deskripsi dan nominal pengeluaran wajib valid.".into())}
+    let mut c=match connect(&app){Ok(v)=>v,Err(e)=>return err(e)};
+    let tx=match c.transaction(){Ok(v)=>v,Err(e)=>return err(e.into())};
+    let exp_valid:i64=match tx.query_row("SELECT COUNT(*) FROM accounts WHERE id=?1 AND company_id=1 AND is_active=1 AND is_group=0 AND account_type='EXPENSE'",[account_id],|r|r.get(0)){Ok(v)=>v,Err(e)=>return err(e.into())};
+    let pay_valid:i64=match tx.query_row("SELECT COUNT(*) FROM accounts WHERE id=?1 AND company_id=1 AND is_active=1 AND is_group=0 AND account_type='ASSET' AND code<>'1200'",[payment_account_id],|r|r.get(0)){Ok(v)=>v,Err(e)=>return err(e.into())};
+    if exp_valid!=1||pay_valid!=1{return Err("Pilih akun beban dan akun kas/bank yang aktif.".into())}
+    let seq:i64=match tx.query_row("SELECT COUNT(*)+1 FROM expenses WHERE company_id=1",[],|r|r.get(0)){Ok(v)=>v,Err(e)=>return err(e.into())};
+    let number=format!("EXP-{:06}",seq);
+    let jseq:i64=match tx.query_row("SELECT COUNT(*)+1 FROM journal_entries WHERE company_id=1",[],|r|r.get(0)){Ok(v)=>v,Err(e)=>return err(e.into())};
+    let journal_no=format!("JV-{:06}",jseq);
+    if let Err(e)=tx.execute("INSERT INTO journal_entries(company_id,entry_number,entry_date,memo,status) VALUES(1,?1,?2,?3,'DRAFT')",params![journal_no,expense_date,format!("Expense {}",number)]){return err(e.into())}
+    let journal_id=tx.last_insert_rowid();
+    if let Err(e)=tx.execute("INSERT INTO journal_lines(journal_entry_id,account_id,description,debit_idr,credit_idr) VALUES(?1,?2,?3,?4,0)",params![journal_id,account_id,description.trim(),amount_idr]){return err(e.into())}
+    if let Err(e)=tx.execute("INSERT INTO journal_lines(journal_entry_id,account_id,description,debit_idr,credit_idr) VALUES(?1,?2,?3,0,?4)",params![journal_id,payment_account_id,description.trim(),amount_idr]){return err(e.into())}
+    if let Err(e)=tx.execute("UPDATE journal_entries SET status='POSTED',posted_at=CURRENT_TIMESTAMP WHERE id=?1",[journal_id]){return err(e.into())}
+    if let Err(e)=tx.execute("INSERT INTO expenses(company_id,expense_number,expense_date,description,account_id,amount_idr,payment_account_id,status,journal_entry_id) VALUES(1,?1,?2,?3,?4,?5,?6,'POSTED',?7)",params![number,expense_date,description.trim(),account_id,amount_idr,payment_account_id,journal_id]){return err(e.into())}
+    let expense_id=tx.last_insert_rowid();
+    if let Err(e)=tx.execute("INSERT INTO audit_events(company_id,event_type,entity_type,entity_id,details_json) VALUES(1,'EXPENSE_POSTED','expense',?1,?2)",params![expense_id,serde_json::json!({"expense_number":number,"amount_idr":amount_idr}).to_string()]){return err(e.into())}
+    if let Err(e)=tx.commit(){return err(e.into())}
+    Ok(expense_id)
+}
+
 pub fn run(){
     tauri::Builder::default()
       .setup(|app| { initialize(app.handle()).map_err(|e| std::io::Error::other(e.to_string()))?; Ok(()) })
-      .invoke_handler(tauri::generate_handler![list_accounts,create_and_post_journal,get_dashboard,get_profit_loss,get_trial_balance,get_balance_sheet,list_journal_entries,get_general_ledger,reverse_journal,list_customers,create_customer,list_sales_invoices,create_sales_invoice,list_customer_payments,receive_customer_payment])
+      .invoke_handler(tauri::generate_handler![list_accounts,create_and_post_journal,get_dashboard,get_profit_loss,get_trial_balance,get_balance_sheet,list_journal_entries,get_general_ledger,reverse_journal,list_customers,create_customer,list_sales_invoices,create_sales_invoice,list_customer_payments,receive_customer_payment,list_expenses,create_and_post_expense])
       .run(tauri::generate_context!())
       .expect("error while running ERPOWN");
 }
