@@ -100,7 +100,7 @@ fn report_rows(conn:&Connection, sql:&str, args: impl rusqlite::Params) -> rusql
 #[tauri::command]
 fn list_accounts(app:tauri::AppHandle)->AppResult<Vec<Account>> {
     let c=match connect(&app){Ok(v)=>v,Err(e)=>return err(e)};
-    let mut s=match c.prepare("SELECT id,code,name,account_type,normal_balance FROM accounts WHERE company_id=1 AND is_active=1 AND is_group=0 ORDER BY code"){Ok(v)=>v,Err(e)=>return err(e)};
+    let mut s=match c.prepare("SELECT id,code,name,account_type,normal_balance FROM accounts WHERE company_id=1 AND is_active=1 AND is_group=0 ORDER BY code"){Ok(v)=>v,Err(e)=>return err(AppError::Sql(e))};
     match s.query_map([],|r|Ok(Account{id:r.get(0)?,code:r.get(1)?,name:r.get(2)?,account_type:r.get(3)?,normal_balance:r.get(4)?})).and_then(|it|it.collect()) {Ok(v)=>Ok(v),Err(e)=>err(e.into())}
 }
 
@@ -196,7 +196,8 @@ fn reverse_journal(app:tauri::AppHandle,entry_id:i64,reason:String)->AppResult<i
     if debit==0||debit!=credit{return Err("Jurnal pembalik tidak seimbang.".into())}
     if let Err(e)=tx.execute("UPDATE journal_entries SET status='REVERSED' WHERE id=?1",[entry_id]){return err(e.into())}
     if let Err(e)=tx.execute("UPDATE journal_entries SET status='POSTED',posted_at=CURRENT_TIMESTAMP WHERE id=?1",[reversal_id]){return err(e.into())}
-    if let Err(e)=tx.execute("INSERT INTO audit_events(company_id,event_type,entity_type,entity_id,details_json) VALUES(?1,'JOURNAL_REVERSED','journal_entry',?2,?3)",params![company_id,entry_id,format!("{{\\"reversal_id\\":{},\\"reason\\":\\"{}\\"}}",reversal_id,reason.trim().replace('\\"',"'"))]){return err(e.into())}
+    let audit_details = serde_json::json!({"reversal_id":reversal_id,"reason":reason.trim()}).to_string();
+    if let Err(e)=tx.execute("INSERT INTO audit_events(company_id,event_type,entity_type,entity_id,details_json) VALUES(?1,'JOURNAL_REVERSED','journal_entry',?2,?3)",params![company_id,entry_id,audit_details]){return err(e.into())}
     if let Err(e)=tx.commit(){return err(e.into())}
     Ok(reversal_id)
 }
@@ -244,7 +245,7 @@ mod tests {
         c.execute_batch(MIGRATION_002).unwrap();
         c.execute_batch(MIGRATION_003).unwrap();
         let count: i64 = c.query_row("SELECT COUNT(*) FROM accounts WHERE company_id=1", [], |r| r.get(0)).unwrap();
-        assert_eq!(count, 20);
+        assert_eq!(count, 21);
         let currency: String = c.query_row("SELECT base_currency FROM companies WHERE id=1", [], |r| r.get(0)).unwrap();
         assert_eq!(currency, "IDR");
     }
