@@ -191,8 +191,8 @@ fn reverse_journal(app:tauri::AppHandle,entry_id:i64,reason:String)->AppResult<i
     let tx=match c.transaction(){Ok(v)=>v,Err(e)=>return err(e.into())};
     let (company_id,entry_date,status):(i64,String,String)=match tx.query_row("SELECT company_id,entry_date,status FROM journal_entries WHERE id=?1",[entry_id],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?))){Ok(v)=>v,Err(e)=>return err(e.into())};
     if status!="POSTED"{return Err("Hanya jurnal berstatus POSTED yang dapat dibalik.".into())}
-    let linked:i64=match tx.query_row("SELECT (SELECT COUNT(*) FROM sales_invoices WHERE journal_entry_id=?1)+(SELECT COUNT(*) FROM customer_payments WHERE journal_entry_id=?1)",[entry_id],|r|r.get(0)){Ok(v)=>v,Err(e)=>return err(e.into())};
-    if linked>0{return Err("Jurnal yang berasal dari faktur atau penerimaan harus dibatalkan melalui alur dokumen terkait.".into())}
+    let linked:i64=match tx.query_row("SELECT (SELECT COUNT(*) FROM sales_invoices WHERE journal_entry_id=?1)+(SELECT COUNT(*) FROM customer_payments WHERE journal_entry_id=?1)+(SELECT COUNT(*) FROM purchase_bills WHERE journal_entry_id=?1)+(SELECT COUNT(*) FROM supplier_payments WHERE journal_entry_id=?1)",[entry_id],|r|r.get(0)){Ok(v)=>v,Err(e)=>return err(e.into())};
+    if linked>0{return Err("Jurnal yang berasal dari dokumen penjualan, pembelian, atau pembayaran harus dibatalkan melalui alur dokumen terkait.".into())}
     let seq:i64=match tx.query_row("SELECT COUNT(*)+1 FROM journal_entries WHERE company_id=?1",[company_id],|r|r.get(0)){Ok(v)=>v,Err(e)=>return err(e.into())};
     let number=format!("RV-{:06}",seq);
     if let Err(e)=tx.execute("INSERT INTO journal_entries(company_id,entry_number,entry_date,memo,status,reversal_of) VALUES(?1,?2,?3,?4,'DRAFT',?5)",params![company_id,number,entry_date,format!("Reversal of entry #{}: {}",entry_id,reason.trim()),entry_id]){return err(e.into())}
