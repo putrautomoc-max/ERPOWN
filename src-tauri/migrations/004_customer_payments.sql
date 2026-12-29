@@ -1,4 +1,3 @@
-ALTER TABLE sales_invoices ADD COLUMN paid_idr INTEGER NOT NULL DEFAULT 0 CHECK(paid_idr>=0 AND paid_idr<=total_idr);
 CREATE TABLE IF NOT EXISTS customer_payments (
   id INTEGER PRIMARY KEY,
   company_id INTEGER NOT NULL REFERENCES companies(id),
