@@ -1,6 +1,12 @@
 CREATE TRIGGER IF NOT EXISTS prevent_posted_entry_update
 BEFORE UPDATE ON journal_entries
-WHEN OLD.status = 'POSTED' AND NEW.status != 'REVERSED'
+WHEN OLD.status IN ('POSTED','REVERSED') AND NOT (
+  OLD.status='POSTED' AND NEW.status='REVERSED'
+  AND NEW.company_id=OLD.company_id AND NEW.entry_number=OLD.entry_number
+  AND NEW.entry_date=OLD.entry_date AND NEW.memo IS OLD.memo
+  AND NEW.reversal_of IS OLD.reversal_of AND NEW.created_at=OLD.created_at
+  AND NEW.posted_at IS OLD.posted_at
+)
 BEGIN SELECT RAISE(ABORT, 'Posted journal entries are immutable; reverse the entry instead.'); END;
 
 CREATE TRIGGER IF NOT EXISTS prevent_posted_entry_delete
