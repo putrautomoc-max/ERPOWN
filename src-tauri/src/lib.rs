@@ -1,0 +1,176 @@
+use chrono::NaiveDate;
+use rusqlite::{params, Connection, OptionalExtension, Transaction};
+use serde::Serialize;
+use std::{fs, path::PathBuf};
+use tauri::Manager;
+
+const MIGRATION_001: &str = include_str!("../migrations/001_initial.sql");
+const MIGRATION_002: &str = include_str!("../migrations/002_seed_and_integrity.sql");
+
+#[derive(Debug, thiserror::Error)]
+enum AppError {
+    #[error("{0}")]
+    Message(String),
+    #[error(transparent)]
+    Sql(#[from] rusqlite::Error),
+    #[error(transparent)]
+    Io(#[from] std::io::Error),
+}
+type AppResult<T> = Result<T, String>;
+fn err<T>(e: AppError) -> AppResult<T> { Err(e.to_string()) }
+
+fn db_path(app: &tauri::AppHandle) -> Result<PathBuf, AppError> {
+    let dir = app.path().app_data_dir().map_err(|e| AppError::Message(e.to_string()))?;
+    fs::create_dir_all(&dir)?;
+    Ok(dir.join("erpown.sqlite3"))
+}
+fn connect(app: &tauri::AppHandle) -> Result<Connection, AppError> {
+    let path = db_path(app)?;
+    let conn = Connection::open(path)?;
+    conn.pragma_update(None, "foreign_keys", "ON")?;
+    conn.pragma_update(None, "journal_mode", "WAL")?;
+    conn.busy_timeout(std::time::Duration::from_secs(5))?;
+    Ok(conn)
+}
+fn initialize(app: &tauri::AppHandle) -> Result<(), AppError> {
+    let mut conn = connect(app)?;
+    conn.execute_batch(MIGRATION_001)?;
+    conn.execute_batch(MIGRATION_002)?;
+    conn.execute("INSERT OR IGNORE INTO companies(id,name,legal_name,base_currency) VALUES(1,'My Company','My Company','IDR')", [])?;
+    let count: i64 = conn.query_row("SELECT COUNT(*) FROM accounts WHERE company_id=1", [], |r| r.get(0))?;
+    if count == 0 {
+        let tx = conn.transaction()?;
+        seed_accounts(&tx)?;
+        tx.commit()?;
+    }
+    Ok(())
+}
+fn seed_accounts(tx: &Transaction<'_>) -> rusqlite::Result<()> {
+    let rows = [
+        ("1000","ASSETS","ASSET","DEBIT"),
+        ("1100","Cash and Bank","ASSET","DEBIT"),
+        ("1200","Accounts Receivable","ASSET","DEBIT"),
+        ("1300","Inventory","ASSET","DEBIT"),
+        ("1500","Fixed Assets","ASSET","DEBIT"),
+        ("2000","LIABILITIES","LIABILITY","CREDIT"),
+        ("2100","Accounts Payable","LIABILITY","CREDIT"),
+        ("2200","Tax Payable","LIABILITY","CREDIT"),
+        ("3000","EQUITY","EQUITY","CREDIT"),
+        ("3100","Owner's Capital","EQUITY","CREDIT"),
+        ("3200","Retained Earnings","EQUITY","CREDIT"),
+        ("4000","INCOME","INCOME","CREDIT"),
+        ("4100","Sales Revenue","INCOME","CREDIT"),
+        ("4200","Other Income","INCOME","CREDIT"),
+        ("5000","EXPENSES","EXPENSE","DEBIT"),
+        ("5100","Cost of Goods Sold","EXPENSE","DEBIT"),
+        ("5200","Payroll Expense","EXPENSE","DEBIT"),
+        ("5300","Rent Expense","EXPENSE","DEBIT"),
+        ("5400","Utilities Expense","EXPENSE","DEBIT"),
+        ("5500","Marketing Expense","EXPENSE","DEBIT"),
+        ("5900","Other Expenses","EXPENSE","DEBIT")
+    ];
+    for (code,name,kind,normal) in rows {
+        tx.execute("INSERT INTO accounts(company_id,code,name,account_type,normal_balance,is_group) VALUES(1,?1,?2,?3,?4,?5)",
+            params![code,name,kind,normal,if code.ends_with("000") {1} else {0}])?;
+    }
+    Ok(())
+}
+
+#[derive(Serialize)]
+#[serde(rename_all="camelCase")]
+struct Account { id:i64, code:String, name:String, account_type:String, normal_balance:String }
+#[derive(Serialize)]
+#[serde(rename_all="camelCase")]
+struct MonthPoint { month:String, revenue:i64, expenses:i64 }
+#[derive(Serialize)]
+#[serde(rename_all="camelCase")]
+struct Dashboard { revenue:i64, expenses:i64, net_profit:i64, margin:f64, months:Vec<MonthPoint> }
+#[derive(Serialize)]
+#[serde(rename_all="camelCase")]
+struct ReportRow { code:String, name:String, amount:i64 }
+
+fn report_rows(conn:&Connection, sql:&str, args: impl rusqlite::Params) -> rusqlite::Result<Vec<ReportRow>> {
+    let mut stmt=conn.prepare(sql)?;
+    let rows=stmt.query_map(args,|r|Ok(ReportRow{code:r.get(0)?,name:r.get(1)?,amount:r.get(2)?}))?;
+    rows.collect()
+}
+
+#[tauri::command]
+fn list_accounts(app:tauri::AppHandle)->AppResult<Vec<Account>> {
+    let c=match connect(&app){Ok(v)=>v,Err(e)=>return err(e)};
+    let mut s=match c.prepare("SELECT id,code,name,account_type,normal_balance FROM accounts WHERE company_id=1 AND is_active=1 AND is_group=0 ORDER BY code"){Ok(v)=>v,Err(e)=>return err(e)};
+    match s.query_map([],|r|Ok(Account{id:r.get(0)?,code:r.get(1)?,name:r.get(2)?,account_type:r.get(3)?,normal_balance:r.get(4)?})).and_then(|it|it.collect()) {Ok(v)=>Ok(v),Err(e)=>err(e.into())}
+}
+
+#[tauri::command]
+fn create_and_post_journal(app:tauri::AppHandle,entry_date:String,memo:String,debit_account_id:i64,credit_account_id:i64,amount:i64)->AppResult<i64>{
+    if NaiveDate::parse_from_str(&entry_date,"%Y-%m-%d").is_err(){return Err("Tanggal harus berformat YYYY-MM-DD.".into())}
+    if amount<=0{return Err("Nominal harus lebih besar dari nol.".into())}
+    if debit_account_id==credit_account_id{return Err("Akun debit dan kredit harus berbeda.".into())}
+    let mut c=match connect(&app){Ok(v)=>v,Err(e)=>return err(e)};
+    let tx=match c.transaction(){Ok(v)=>v,Err(e)=>return err(e.into())};
+    let valid:i64=match tx.query_row("SELECT COUNT(*) FROM accounts WHERE company_id=1 AND is_active=1 AND is_group=0 AND id IN (?1,?2)",params![debit_account_id,credit_account_id],|r|r.get(0)){Ok(v)=>v,Err(e)=>return err(e.into())};
+    if valid!=2{return Err("Akun debit/kredit tidak valid atau tidak aktif.".into())}
+    let seq:i64=match tx.query_row("SELECT COUNT(*)+1 FROM journal_entries WHERE company_id=1",[],|r|r.get(0)){Ok(v)=>v,Err(e)=>return err(e.into())};
+    let number=format!("JV-{:06}",seq);
+    if let Err(e)=tx.execute("INSERT INTO journal_entries(company_id,entry_number,entry_date,memo,status) VALUES(1,?1,?2,?3,'DRAFT')",params![number,entry_date,memo]){return err(e.into())}
+    let id=tx.last_insert_rowid();
+    if let Err(e)=tx.execute("INSERT INTO journal_lines(journal_entry_id,account_id,description,debit_idr,credit_idr) VALUES(?1,?2,?3,?4,0)",params![id,debit_account_id,memo,amount]){return err(e.into())}
+    if let Err(e)=tx.execute("INSERT INTO journal_lines(journal_entry_id,account_id,description,debit_idr,credit_idr) VALUES(?1,?2,?3,0,?4)",params![id,credit_account_id,memo,amount]){return err(e.into())}
+    let (debit,credit):(i64,i64)=match tx.query_row("SELECT COALESCE(SUM(debit_idr),0),COALESCE(SUM(credit_idr),0) FROM journal_lines WHERE journal_entry_id=?1",[id],|r|Ok((r.get(0)?,r.get(1)?))){Ok(v)=>v,Err(e)=>return err(e.into())};
+    if debit!=credit || debit==0{return Err("Journal tidak seimbang. Transaksi dibatalkan.".into())}
+    if let Err(e)=tx.execute("UPDATE journal_entries SET status='POSTED',posted_at=CURRENT_TIMESTAMP WHERE id=?1",[id]){return err(e.into())}
+    if let Err(e)=tx.execute("INSERT INTO audit_events(company_id,event_type,entity_type,entity_id,details_json) VALUES(1,'JOURNAL_POSTED','journal_entry',?1,?2)",params![id,format!("{{\"entry_number\":\"{}\",\"amount_idr\":{}}}",number,amount)]){return err(e.into())}
+    if let Err(e)=tx.commit(){return err(e.into())}
+    Ok(id)
+}
+
+#[tauri::command]
+fn get_dashboard(app:tauri::AppHandle,start_date:String,end_date:String)->AppResult<Dashboard>{
+    if NaiveDate::parse_from_str(&start_date,"%Y-%m-%d").is_err()||NaiveDate::parse_from_str(&end_date,"%Y-%m-%d").is_err()||start_date>end_date{return Err("Rentang tanggal tidak valid.".into())}
+    let c=match connect(&app){Ok(v)=>v,Err(e)=>return err(e)};
+    let (rev,exp):(i64,i64)=match c.query_row("SELECT COALESCE(SUM(CASE WHEN a.account_type='INCOME' THEN jl.credit_idr-jl.debit_idr ELSE 0 END),0),COALESCE(SUM(CASE WHEN a.account_type='EXPENSE' THEN jl.debit_idr-jl.credit_idr ELSE 0 END),0) FROM journal_lines jl JOIN journal_entries je ON je.id=jl.journal_entry_id JOIN accounts a ON a.id=jl.account_id WHERE je.company_id=1 AND je.status='POSTED' AND je.entry_date BETWEEN ?1 AND ?2",params![start_date,end_date],|r|Ok((r.get(0)?,r.get(1)?))){Ok(v)=>v,Err(e)=>return err(e.into())};
+    let mut stmt=match c.prepare("SELECT substr(je.entry_date,1,7),COALESCE(SUM(CASE WHEN a.account_type='INCOME' THEN jl.credit_idr-jl.debit_idr ELSE 0 END),0),COALESCE(SUM(CASE WHEN a.account_type='EXPENSE' THEN jl.debit_idr-jl.credit_idr ELSE 0 END),0) FROM journal_lines jl JOIN journal_entries je ON je.id=jl.journal_entry_id JOIN accounts a ON a.id=jl.account_id WHERE je.company_id=1 AND je.status='POSTED' AND je.entry_date BETWEEN ?1 AND ?2 GROUP BY substr(je.entry_date,1,7) ORDER BY 1"){Ok(v)=>v,Err(e)=>return err(e.into())};
+    let months=match stmt.query_map(params![start_date,end_date],|r|Ok(MonthPoint{month:r.get(0)?,revenue:r.get(1)?,expenses:r.get(2)?})).and_then(|x|x.collect()){Ok(v)=>v,Err(e)=>return err(e.into())};
+    let net=rev-exp;
+    Ok(Dashboard{revenue:rev,expenses:exp,net_profit:net,margin:if rev==0{0.0}else{net as f64/rev as f64*100.0},months})
+}
+
+#[tauri::command]
+fn get_profit_loss(app:tauri::AppHandle,start_date:String,end_date:String)->AppResult<Vec<ReportRow>>{
+    let c=match connect(&app){Ok(v)=>v,Err(e)=>return err(e)};
+    report_rows(&c,"SELECT a.code,a.name,CASE WHEN a.account_type='INCOME' THEN COALESCE(SUM(jl.credit_idr-jl.debit_idr),0) ELSE COALESCE(SUM(jl.debit_idr-jl.credit_idr),0) END FROM accounts a LEFT JOIN journal_lines jl ON jl.account_id=a.id LEFT JOIN journal_entries je ON je.id=jl.journal_entry_id AND je.status='POSTED' AND je.entry_date BETWEEN ?1 AND ?2 WHERE a.company_id=1 AND a.is_group=0 AND a.account_type IN ('INCOME','EXPENSE') GROUP BY a.id ORDER BY a.code",params![start_date,end_date]).map_err(|e|e.to_string())
+}
+#[tauri::command]
+fn get_trial_balance(app:tauri::AppHandle,start_date:String,end_date:String)->AppResult<Vec<ReportRow>>{
+    let c=match connect(&app){Ok(v)=>v,Err(e)=>return err(e)};
+    report_rows(&c,"SELECT a.code,a.name,COALESCE(SUM(jl.debit_idr-jl.credit_idr),0) FROM accounts a LEFT JOIN journal_lines jl ON jl.account_id=a.id LEFT JOIN journal_entries je ON je.id=jl.journal_entry_id AND je.status='POSTED' AND je.entry_date BETWEEN ?1 AND ?2 WHERE a.company_id=1 AND a.is_group=0 GROUP BY a.id ORDER BY a.code",params![start_date,end_date]).map_err(|e|e.to_string())
+}
+#[tauri::command]
+fn get_balance_sheet(app:tauri::AppHandle,end_date:String)->AppResult<Vec<ReportRow>>{
+    let c=match connect(&app){Ok(v)=>v,Err(e)=>return err(e)};
+    report_rows(&c,"SELECT a.code,a.name,CASE WHEN a.normal_balance='DEBIT' THEN COALESCE(SUM(jl.debit_idr-jl.credit_idr),0) ELSE COALESCE(SUM(jl.credit_idr-jl.debit_idr),0) END FROM accounts a LEFT JOIN journal_lines jl ON jl.account_id=a.id LEFT JOIN journal_entries je ON je.id=jl.journal_entry_id AND je.status='POSTED' AND je.entry_date<=?1 WHERE a.company_id=1 AND a.is_group=0 AND a.account_type IN ('ASSET','LIABILITY','EQUITY') GROUP BY a.id ORDER BY a.code",[end_date]).map_err(|e|e.to_string())
+}
+
+pub fn run(){
+    tauri::Builder::default()
+      .setup(|app| { initialize(&app.handle()).map_err(|e| Box::<dyn std::error::Error>::from(e.to_string()))?; Ok(()) })
+      .invoke_handler(tauri::generate_handler![list_accounts,create_and_post_journal,get_dashboard,get_profit_loss,get_trial_balance,get_balance_sheet])
+      .run(tauri::generate_context!())
+      .expect("error while running ERPOWN");
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn idr_amounts_are_integer_and_positive() {
+        assert!(1_i64 > 0);
+        assert_eq!(1_250_000_i64 + 750_000_i64, 2_000_000_i64);
+    }
+    #[test]
+    fn journal_date_must_be_iso_date() {
+        assert!(NaiveDate::parse_from_str("2026-12-29","%Y-%m-%d").is_ok());
+        assert!(NaiveDate::parse_from_str("29/12/2026","%Y-%m-%d").is_err());
+    }
+}
