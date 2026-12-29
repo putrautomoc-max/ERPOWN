@@ -126,14 +126,16 @@ export default function App() {
       setShowExpense(false); setExpenseDescription(""); setExpenseAmount(""); setMessage("Expense posted to the general ledger."); await refresh();
     } catch (e) { setMessage(String(e)); }
   };
-\n  const receivePayment = async (e: React.FormEvent) => {
+
+  const receivePayment = async (e: React.FormEvent) => {
     e.preventDefault();
     try {
       await invoke("receive_customer_payment", { invoiceId:Number(paymentInvoice), paymentDate, amountIdr:Number(paymentAmount), paymentAccountId:Number(paymentAccount), reference:paymentReference || null });
       setShowPayment(false); setPaymentAmount(""); setPaymentReference(""); setMessage("Customer payment received and posted to the general ledger."); await refresh();
     } catch (e) { setMessage(String(e)); }
   };
-\n  const reverseJournal = async (entry: JournalEntry) => {
+
+  const reverseJournal = async (entry: JournalEntry) => {
     const reason = window.prompt(`Reason for reversing ${entry.entryNumber}:`);
     if (!reason?.trim()) return;
     try {
@@ -191,7 +193,8 @@ export default function App() {
         </>}
 
         {page === "Expenses" && <section className="panel table-panel"><div className="panel-head"><div><h2>Expense register</h2><p>Expenses posted directly to cash/bank and the general ledger.</p></div><span className="pill">{expenses.length} expenses</span></div><div className="table-wrap"><table><thead><tr><th>EXPENSE NO.</th><th>DATE</th><th>DESCRIPTION</th><th>EXPENSE ACCOUNT</th><th className="right">AMOUNT</th><th>STATUS</th></tr></thead><tbody>{expenses.map(x=><tr key={x.id}><td className="mono">{x.expenseNumber}</td><td>{x.expenseDate}</td><td>{x.description}</td><td>{x.accountName}</td><td className="right mono">{money(x.amountIdr)}</td><td><span className="type-pill">{x.status}</span></td></tr>)}</tbody></table>{!expenses.length && <div className="empty">No expenses in this period. Create an expense to record it.</div>}</div></section>}
-\n        {page === "Accounting" && <section className="panel table-panel"><div className="panel-head"><div><h2>Accounting workspace</h2><p>Maintain a balanced, auditable general ledger.</p></div><button className="btn primary" onClick={() => setShowJournal(true)}><Plus size={16}/> Create journal</button></div><div className="accounting-cards"><button onClick={() => setPage("Trial Balance")}><BookOpen/>Trial Balance</button><button onClick={() => setPage("Profit & Loss")}><FileChartColumn/>Profit & Loss</button><button onClick={() => setPage("Balance Sheet")}><ChartNoAxesCombined/>Balance Sheet</button></div><p className="muted">Only posted journal entries affect financial statements. Posted entries are immutable and must be reversed to correct them.</p><div className="panel-head journal-register-head"><div><h2>Journal register</h2><p>Latest entries in the selected date range (maximum 500).</p></div><span className="pill">{journals.length} entries</span></div><div className="table-wrap"><table><thead><tr><th>DATE</th><th>ENTRY NO.</th><th>DESCRIPTION</th><th>STATUS</th><th className="right">AMOUNT</th><th>ACTION</th></tr></thead><tbody>{journals.map(j=><tr key={j.id}><td>{j.entryDate}</td><td className="mono">{j.entryNumber}</td><td>{j.memo}</td><td><span className="type-pill">{j.status}</span></td><td className="right mono">{money(j.amount)}</td><td>{j.status === "POSTED" ? <button className="btn secondary small" onClick={() => void reverseJournal(j)}>Reverse</button> : "—"}</td></tr>)}</tbody></table>{!journals.length && <div className="empty">No journal entries in this period.</div>}</div></section>}
+
+        {page === "Accounting" && <section className="panel table-panel"><div className="panel-head"><div><h2>Accounting workspace</h2><p>Maintain a balanced, auditable general ledger.</p></div><button className="btn primary" onClick={() => setShowJournal(true)}><Plus size={16}/> Create journal</button></div><div className="accounting-cards"><button onClick={() => setPage("Trial Balance")}><BookOpen/>Trial Balance</button><button onClick={() => setPage("Profit & Loss")}><FileChartColumn/>Profit & Loss</button><button onClick={() => setPage("Balance Sheet")}><ChartNoAxesCombined/>Balance Sheet</button></div><p className="muted">Only posted journal entries affect financial statements. Posted entries are immutable and must be reversed to correct them.</p><div className="panel-head journal-register-head"><div><h2>Journal register</h2><p>Latest entries in the selected date range (maximum 500).</p></div><span className="pill">{journals.length} entries</span></div><div className="table-wrap"><table><thead><tr><th>DATE</th><th>ENTRY NO.</th><th>DESCRIPTION</th><th>STATUS</th><th className="right">AMOUNT</th><th>ACTION</th></tr></thead><tbody>{journals.map(j=><tr key={j.id}><td>{j.entryDate}</td><td className="mono">{j.entryNumber}</td><td>{j.memo}</td><td><span className="type-pill">{j.status}</span></td><td className="right mono">{money(j.amount)}</td><td>{j.status === "POSTED" ? <button className="btn secondary small" onClick={() => void reverseJournal(j)}>Reverse</button> : "—"}</td></tr>)}</tbody></table>{!journals.length && <div className="empty">No journal entries in this period.</div>}</div></section>}
         {!["Dashboard","Accounting","Profit & Loss","Trial Balance","Balance Sheet"].includes(page) && <section className="panel coming-soon"><div className="coming-icon"><Boxes size={26}/></div><h2>{page} module</h2><p>This module is scheduled for a later development milestone. Accounting reports are available now.</p></section>}
         <footer>ERPOWN <span>·</span> Local-first business management <span>·</span> All amounts in IDR</footer>
       </section>
