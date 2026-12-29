@@ -7,6 +7,8 @@ type Summary = { revenue: number; expenses: number; net_profit: number; margin: 
 type Account = { id: number; code: string; name: string; account_type: string; normal_balance: string };
 type ReportRow = { code: string; name: string; amount: number };
 type JournalEntry = { id:number; entryNumber:string; entryDate:string; memo:string; amount:number; status:string };
+type Customer = { id:number; customerCode:string; name:string; email?:string|null; phone?:string|null; address?:string|null };
+type SalesInvoice = { id:number; invoiceNumber:string; customerName:string; invoiceDate:string; dueDate?:string|null; totalIdr:number; status:string };
 const money = (n: number) => new Intl.NumberFormat("id-ID", { style: "currency", currency: "IDR", maximumFractionDigits: 0 }).format(n || 0);
 const today = new Date();
 const monthStart = new Date(today.getFullYear(), today.getMonth(), 1).toISOString().slice(0,10);
@@ -29,6 +31,19 @@ export default function App() {
   const [debitAccount, setDebitAccount] = useState("");
   const [creditAccount, setCreditAccount] = useState("");
   const [amount, setAmount] = useState("100000");
+  const [customers, setCustomers] = useState<Customer[]>([]);
+  const [invoices, setInvoices] = useState<SalesInvoice[]>([]);
+  const [showInvoice, setShowInvoice] = useState(false);
+  const [customerName, setCustomerName] = useState("");
+  const [customerEmail, setCustomerEmail] = useState("");
+  const [customerPhone, setCustomerPhone] = useState("");
+  const [invoiceCustomer, setInvoiceCustomer] = useState("");
+  const [invoiceDate, setInvoiceDate] = useState(dateEnd);
+  const [dueDate, setDueDate] = useState("");
+  const [invoiceDescription, setInvoiceDescription] = useState("");
+  const [invoiceQty, setInvoiceQty] = useState("1");
+  const [invoicePrice, setInvoicePrice] = useState("100000");
+  const [invoiceTax, setInvoiceTax] = useState("0");
 
   const refresh = async () => {
     setLoading(true); setMessage("");
@@ -43,6 +58,14 @@ export default function App() {
       if (page === "Trial Balance") setReport(await invoke<ReportRow[]>("get_trial_balance", { startDate: start, endDate: end }));
       if (page === "Balance Sheet") setReport(await invoke<ReportRow[]>("get_balance_sheet", { endDate: end }));
       if (page === "Accounting") setJournals(await invoke<JournalEntry[]>("list_journal_entries", { startDate: start, endDate: end }));
+      if (page === "Sales") {
+        const [cs, inv] = await Promise.all([
+          invoke<Customer[]>("list_customers"),
+          invoke<SalesInvoice[]>("list_sales_invoices", { startDate: start, endDate: end })
+        ]);
+        setCustomers(cs); setInvoices(inv);
+        if (!invoiceCustomer && cs.length) setInvoiceCustomer(String(cs[0].id));
+      }
     } catch (e) { setMessage(String(e)); }
     finally { setLoading(false); }
   };
@@ -57,6 +80,21 @@ export default function App() {
     } catch (err) { setMessage(String(err)); }
   };
 
+  const saveCustomer = async (e: React.FormEvent) => {
+    e.preventDefault();
+    try {
+      await invoke("create_customer", { name: customerName, email: customerEmail || null, phone: customerPhone || null, address: null });
+      setCustomerName(""); setCustomerEmail(""); setCustomerPhone("");
+      setMessage("Customer saved."); await refresh();
+    } catch (e) { setMessage(String(e)); }
+  };
+  const postInvoice = async (e: React.FormEvent) => {
+    e.preventDefault();
+    try {
+      await invoke("create_sales_invoice", { customerId:Number(invoiceCustomer), invoiceDate, dueDate:dueDate || null, description:invoiceDescription, qtyMilli:Math.round(Number(invoiceQty)*1000), unitPriceIdr:Number(invoicePrice), taxIdr:Number(invoiceTax) });
+      setShowInvoice(false); setInvoiceDescription(""); setMessage("Sales invoice posted to the general ledger."); await refresh();
+    } catch (e) { setMessage(String(e)); }
+  };
   const reverseJournal = async (entry: JournalEntry) => {
     const reason = window.prompt(`Reason for reversing ${entry.entryNumber}:`);
     if (!reason?.trim()) return;
@@ -83,7 +121,7 @@ export default function App() {
     <main className="main">
       <header className="topbar"><div className="crumb">Workspace <span>/</span> {page}</div><div className="top-actions"><span className="offline"><i/> Offline-ready</span><button className="icon-btn" onClick={() => void refresh()} title="Refresh"><RefreshCw size={17}/></button><div className="avatar">AD</div></div></header>
       <section className="content">
-        <div className="page-heading"><div><div className="eyebrow">FINANCE & OPERATIONS</div><h1>{title}</h1><p>{page === "Dashboard" ? "Ringkasan performa keuangan bisnis Anda." : "Monitor and manage your business records."}</p></div><div className="heading-actions"><button className="btn secondary" onClick={() => window.print()}><FileText size={16}/> Export PDF</button><button className="btn primary" onClick={() => setShowJournal(true)}><Plus size={17}/> New Journal</button></div></div>
+        <div className="page-heading"><div><div className="eyebrow">FINANCE & OPERATIONS</div><h1>{title}</h1><p>{page === "Dashboard" ? "Ringkasan performa keuangan bisnis Anda." : "Monitor and manage your business records."}</p></div><div className="heading-actions"><button className="btn secondary" onClick={() => window.print()}><FileText size={16}/> Export PDF</button><button className="btn primary" onClick={() => page === "Sales" ? setShowInvoice(true) : setShowJournal(true)}><Plus size={17}/>{page === "Sales" ? "New Invoice" : "New Journal"}</button></div></div>
         <div className="filters"><label>FROM<input type="date" value={start} onChange={e => setStart(e.target.value)}/></label><label>TO<input type="date" value={end} onChange={e => setEnd(e.target.value)}/></label><button className="btn secondary small" onClick={() => void refresh()}><RefreshCw size={14}/> Apply filters</button><span className="updated">{loading ? "Updating…" : "Local database"}</span></div>
         {message && <div className="notice" role="status">{message}<button onClick={() => setMessage("")}>×</button></div>}
         {page === "Dashboard" && <>
@@ -98,11 +136,27 @@ export default function App() {
           <section className="panel table-panel"><div className="panel-head"><div><h2>Chart of Accounts</h2><p>Account structure in your local company</p></div><div className="searchbox"><Search size={15}/><input placeholder="Search accounts…" value={search} onChange={e => setSearch(e.target.value)}/></div></div><div className="table-wrap"><table><thead><tr><th>ACCOUNT CODE</th><th>ACCOUNT NAME</th><th>TYPE</th><th>NORMAL BALANCE</th></tr></thead><tbody>{filteredAccounts.map(a => <tr key={a.id}><td className="mono">{a.code}</td><td>{a.name}</td><td><span className="type-pill">{a.account_type}</span></td><td>{a.normal_balance}</td></tr>)}</tbody></table>{!filteredAccounts.length && <div className="empty">No accounts found.</div>}</div></section>
         </>}
         {isReport && <section className="panel table-panel report-panel"><div className="panel-head"><div><h2>{page}</h2><p>Reporting period: {start} — {end}</p></div><span className="pill">IDR</span></div><div className="table-wrap"><table><thead><tr><th>ACCOUNT</th><th>DESCRIPTION</th><th className="right">BALANCE</th></tr></thead><tbody>{report.map((r,i) => <tr key={r.code+i}><td className="mono">{r.code}</td><td>{r.name}</td><td className="right mono">{money(r.amount)}</td></tr>)}</tbody><tfoot><tr><td colSpan={2}>TOTAL</td><td className="right mono">{money(report.reduce((n,r)=>n+r.amount,0))}</td></tr></tfoot></table>{!report.length && <div className="empty">No posted transactions in this period. Add a journal entry to populate the report.</div>}</div></section>}
+        {page === "Sales" && <>
+          <div className="dashboard-grid">
+            <section className="panel">
+              <div className="panel-head"><div><h2>Customers</h2><p>Customer master records</p></div><span className="pill">{customers.length} customers</span></div>
+              <form className="customer-form" onSubmit={saveCustomer}>
+                <label>Customer name<input value={customerName} onChange={e=>setCustomerName(e.target.value)} placeholder="Company or customer name" required/></label>
+                <div className="form-grid"><label>Email<input type="email" value={customerEmail} onChange={e=>setCustomerEmail(e.target.value)} placeholder="name@example.com"/></label><label>Phone<input value={customerPhone} onChange={e=>setCustomerPhone(e.target.value)} placeholder="+62…"/></label></div>
+                <button className="btn primary" type="submit"><Plus size={15}/> Add customer</button>
+              </form>
+              <div className="table-wrap"><table><thead><tr><th>CODE</th><th>CUSTOMER</th><th>PHONE</th></tr></thead><tbody>{customers.map(x=><tr key={x.id}><td className="mono">{x.customerCode}</td><td>{x.name}</td><td>{x.phone || "—"}</td></tr>)}</tbody></table>{!customers.length && <div className="empty">Add the first customer to start invoicing.</div>}</div>
+            </section>
+            <section className="panel insight-panel"><div className="panel-head"><div><h2>Sales workflow</h2><p>Invoices post directly to accounting.</p></div><ShoppingCart size={18}/></div><div className="snapshot"><span>Invoices in period</span><strong>{invoices.length}</strong></div><div className="snapshot"><span>Posted invoice value</span><strong>{money(invoices.filter(x=>x.status==="POSTED"||x.status==="PAID").reduce((n,x)=>n+x.totalIdr,0))}</strong></div><p className="muted">Posting creates Accounts Receivable, Sales Revenue and (if entered) Tax Payable journal lines in one database transaction.</p><button className="btn primary" onClick={()=>setShowInvoice(true)} disabled={!customers.length}><Plus size={15}/> Create sales invoice</button></section>
+          </div>
+          <section className="panel table-panel"><div className="panel-head"><div><h2>Sales invoices</h2><p>Posted invoices for the selected date range</p></div><span className="pill">{invoices.length} invoices</span></div><div className="table-wrap"><table><thead><tr><th>INVOICE</th><th>CUSTOMER</th><th>DATE</th><th>DUE DATE</th><th className="right">TOTAL</th><th>STATUS</th></tr></thead><tbody>{invoices.map(x=><tr key={x.id}><td className="mono">{x.invoiceNumber}</td><td>{x.customerName}</td><td>{x.invoiceDate}</td><td>{x.dueDate || "—"}</td><td className="right mono">{money(x.totalIdr)}</td><td><span className="type-pill">{x.status}</span></td></tr>)}</tbody></table>{!invoices.length && <div className="empty">No sales invoices in this period.</div>}</div></section>
+        </>}
         {page === "Accounting" && <section className="panel table-panel"><div className="panel-head"><div><h2>Accounting workspace</h2><p>Maintain a balanced, auditable general ledger.</p></div><button className="btn primary" onClick={() => setShowJournal(true)}><Plus size={16}/> Create journal</button></div><div className="accounting-cards"><button onClick={() => setPage("Trial Balance")}><BookOpen/>Trial Balance</button><button onClick={() => setPage("Profit & Loss")}><FileChartColumn/>Profit & Loss</button><button onClick={() => setPage("Balance Sheet")}><ChartNoAxesCombined/>Balance Sheet</button></div><p className="muted">Only posted journal entries affect financial statements. Posted entries are immutable and must be reversed to correct them.</p><div className="panel-head journal-register-head"><div><h2>Journal register</h2><p>Latest entries in the selected date range (maximum 500).</p></div><span className="pill">{journals.length} entries</span></div><div className="table-wrap"><table><thead><tr><th>DATE</th><th>ENTRY NO.</th><th>DESCRIPTION</th><th>STATUS</th><th className="right">AMOUNT</th><th>ACTION</th></tr></thead><tbody>{journals.map(j=><tr key={j.id}><td>{j.entryDate}</td><td className="mono">{j.entryNumber}</td><td>{j.memo}</td><td><span className="type-pill">{j.status}</span></td><td className="right mono">{money(j.amount)}</td><td>{j.status === "POSTED" ? <button className="btn secondary small" onClick={() => void reverseJournal(j)}>Reverse</button> : "—"}</td></tr>)}</tbody></table>{!journals.length && <div className="empty">No journal entries in this period.</div>}</div></section>}
         {!["Dashboard","Accounting","Profit & Loss","Trial Balance","Balance Sheet"].includes(page) && <section className="panel coming-soon"><div className="coming-icon"><Boxes size={26}/></div><h2>{page} module</h2><p>This module is scheduled for a later development milestone. Accounting reports are available now.</p></section>}
         <footer>ERPOWN <span>·</span> Local-first business management <span>·</span> All amounts in IDR</footer>
       </section>
     </main>
+    {showInvoice && <div className="modal-backdrop" onMouseDown={e=>{if(e.target===e.currentTarget)setShowInvoice(false)}}><form className="modal" onSubmit={postInvoice}><div className="modal-head"><div><div className="eyebrow">ACCOUNTS RECEIVABLE</div><h2>New sales invoice</h2></div><button type="button" className="icon-btn" onClick={()=>setShowInvoice(false)}>×</button></div><label>CUSTOMER<select value={invoiceCustomer} onChange={e=>setInvoiceCustomer(e.target.value)} required>{customers.map(x=><option key={x.id} value={x.id}>{x.customerCode} — {x.name}</option>)}</select></label><div className="form-grid"><label>INVOICE DATE<input type="date" value={invoiceDate} onChange={e=>setInvoiceDate(e.target.value)} required/></label><label>DUE DATE<input type="date" value={dueDate} onChange={e=>setDueDate(e.target.value)}/></label></div><label>DESCRIPTION<input value={invoiceDescription} onChange={e=>setInvoiceDescription(e.target.value)} placeholder="Product or service description" required/></label><div className="form-grid"><label>QUANTITY<input type="number" min="0.001" step="0.001" value={invoiceQty} onChange={e=>setInvoiceQty(e.target.value)} required/></label><label>UNIT PRICE (IDR)<input type="number" min="0" step="1" value={invoicePrice} onChange={e=>setInvoicePrice(e.target.value)} required/></label></div><label>TAX (IDR)<input type="number" min="0" step="1" value={invoiceTax} onChange={e=>setInvoiceTax(e.target.value)} required/></label><div className="balanced-note"><span>Invoice total</span><b>{money(Math.round(Number(invoiceQty)*1000*Number(invoicePrice)/1000)+Number(invoiceTax||0))}</b></div><div className="modal-actions"><button type="button" className="btn secondary" onClick={()=>setShowInvoice(false)}>Cancel</button><button className="btn primary" type="submit">Post invoice</button></div></form></div>}
     {showJournal && <div className="modal-backdrop" onMouseDown={e => {if(e.target===e.currentTarget)setShowJournal(false)}}><form className="modal" onSubmit={postJournal}><div className="modal-head"><div><div className="eyebrow">GENERAL LEDGER</div><h2>New journal entry</h2></div><button type="button" className="icon-btn" onClick={() => setShowJournal(false)}>×</button></div><label>ENTRY DATE<input type="date" value={entryDate} onChange={e=>setEntryDate(e.target.value)} required/></label><label>DESCRIPTION<input value={memo} onChange={e=>setMemo(e.target.value)} placeholder="e.g. Initial capital, cash sale…" required/></label><div className="form-grid"><label>DEBIT ACCOUNT<select value={debitAccount} onChange={e=>setDebitAccount(e.target.value)} required>{accounts.map(a=><option key={a.id} value={a.id}>{a.code} — {a.name}</option>)}</select></label><label>CREDIT ACCOUNT<select value={creditAccount} onChange={e=>setCreditAccount(e.target.value)} required>{accounts.map(a=><option key={a.id} value={a.id}>{a.code} — {a.name}</option>)}</select></label></div><label>AMOUNT (IDR)<input type="number" min="1" step="1" value={amount} onChange={e=>setAmount(e.target.value)} required/></label><div className="balanced-note"><span>Debit = Credit</span><b>{money(Number(amount)||0)}</b></div><div className="modal-actions"><button type="button" className="btn secondary" onClick={()=>setShowJournal(false)}>Cancel</button><button className="btn primary" type="submit">Post journal</button></div></form></div>}
   </div>;
 }
