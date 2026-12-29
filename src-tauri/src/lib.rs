@@ -6,6 +6,7 @@ use tauri::Manager;
 
 const MIGRATION_001: &str = include_str!("../migrations/001_initial.sql");
 const MIGRATION_002: &str = include_str!("../migrations/002_seed_and_integrity.sql");
+const MIGRATION_003: &str = include_str!("../migrations/003_business_modules.sql");
 
 #[derive(Debug, thiserror::Error)]
 enum AppError {
@@ -36,6 +37,7 @@ fn initialize(app: &tauri::AppHandle) -> Result<(), AppError> {
     let mut conn = connect(app)?;
     conn.execute_batch(MIGRATION_001)?;
     conn.execute_batch(MIGRATION_002)?;
+    conn.execute_batch(MIGRATION_003)?;
     conn.execute("INSERT OR IGNORE INTO companies(id,name,legal_name,base_currency) VALUES(1,'My Company','My Company','IDR')", [])?;
     let count: i64 = conn.query_row("SELECT COUNT(*) FROM accounts WHERE company_id=1", [], |r| r.get(0))?;
     if count == 0 {
