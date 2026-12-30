@@ -654,7 +654,7 @@ fn post_monthly_depreciation(app:tauri::AppHandle,period:String)->AppResult<i64>
  Ok(posted)
 }
 
-fn run(){
+pub fn run(){
     tauri::Builder::default()
       .setup(|app| { initialize(app.handle()).map_err(|e| std::io::Error::other(e.to_string()))?; Ok(()) })
       .invoke_handler(tauri::generate_handler![list_accounts,create_and_post_journal,get_dashboard,get_profit_loss,get_trial_balance,get_balance_sheet,list_journal_entries,get_general_ledger,reverse_journal,list_customers,create_customer,list_sales_invoices,create_sales_invoice,list_customer_payments,receive_customer_payment,list_expenses,create_and_post_expense,list_suppliers,create_supplier,list_purchase_bills,create_purchase_bill,list_supplier_payments,make_supplier_payment,list_items,create_item,list_warehouses,create_warehouse,list_stock_balances,list_stock_movements,post_stock_movement,list_fixed_assets,list_depreciation_entries,create_fixed_asset,post_monthly_depreciation])
