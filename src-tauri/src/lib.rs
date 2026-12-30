@@ -11,6 +11,7 @@ const MIGRATION_004: &str = include_str!("../migrations/004_customer_payments.sq
 const MIGRATION_005: &str = include_str!("../migrations/005_supplier_payments.sql");
 const MIGRATION_006: &str = include_str!("../migrations/006_inventory.sql");
 const MIGRATION_007: &str = include_str!("../migrations/007_fixed_asset_depreciation.sql");
+const MIGRATION_008: &str = include_str!("../migrations/008_fixed_asset_acquisitions.sql");
 
 #[derive(Debug, thiserror::Error)]
 enum AppError {
@@ -46,6 +47,7 @@ fn initialize(app: &tauri::AppHandle) -> Result<(), AppError> {
     conn.execute_batch(MIGRATION_005)?;
     conn.execute_batch(MIGRATION_006)?;
     conn.execute_batch(MIGRATION_007)?;
+    conn.execute_batch(MIGRATION_008)?;
     conn.execute("INSERT OR IGNORE INTO companies(id,name,legal_name,base_currency) VALUES(1,'My Company','My Company','IDR')", [])?;
     let count: i64 = conn.query_row("SELECT COUNT(*) FROM accounts WHERE company_id=1", [], |r| r.get(0))?;
     if count == 0 {
@@ -197,7 +199,7 @@ fn reverse_journal(app:tauri::AppHandle,entry_id:i64,reason:String)->AppResult<i
     let tx=match c.transaction(){Ok(v)=>v,Err(e)=>return err(e.into())};
     let (company_id,entry_date,status):(i64,String,String)=match tx.query_row("SELECT company_id,entry_date,status FROM journal_entries WHERE id=?1",[entry_id],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?))){Ok(v)=>v,Err(e)=>return err(e.into())};
     if status!="POSTED"{return Err("Hanya jurnal berstatus POSTED yang dapat dibalik.".into())}
-    let linked:i64=match tx.query_row("SELECT (SELECT COUNT(*) FROM sales_invoices WHERE journal_entry_id=?1)+(SELECT COUNT(*) FROM customer_payments WHERE journal_entry_id=?1)+(SELECT COUNT(*) FROM purchase_bills WHERE journal_entry_id=?1)+(SELECT COUNT(*) FROM supplier_payments WHERE journal_entry_id=?1)",[entry_id],|r|r.get(0)){Ok(v)=>v,Err(e)=>return err(e.into())};
+    let linked:i64=match tx.query_row("SELECT (SELECT COUNT(*) FROM sales_invoices WHERE journal_entry_id=?1)+(SELECT COUNT(*) FROM customer_payments WHERE journal_entry_id=?1)+(SELECT COUNT(*) FROM purchase_bills WHERE journal_entry_id=?1)+(SELECT COUNT(*) FROM supplier_payments WHERE journal_entry_id=?1)+(SELECT COUNT(*) FROM fixed_asset_acquisitions WHERE journal_entry_id=?1)+(SELECT COUNT(*) FROM fixed_asset_depreciations WHERE journal_entry_id=?1)",[entry_id],|r|r.get(0)){Ok(v)=>v,Err(e)=>return err(e.into())};
     if linked>0{return Err("Jurnal yang berasal dari dokumen penjualan, pembelian, atau pembayaran harus dibatalkan melalui alur dokumen terkait.".into())}
     let seq:i64=match tx.query_row("SELECT COUNT(*)+1 FROM journal_entries WHERE company_id=?1",[company_id],|r|r.get(0)){Ok(v)=>v,Err(e)=>return err(e.into())};
     let number=format!("RV-{:06}",seq);
@@ -613,6 +615,7 @@ fn create_fixed_asset(app:tauri::AppHandle,asset_code:String,asset_name:String,a
  if let Err(e)=tx.execute("UPDATE journal_entries SET status='POSTED',posted_at=CURRENT_TIMESTAMP WHERE id=?1",[jid]){return err(e.into())}
  if let Err(e)=tx.execute("INSERT INTO fixed_assets(company_id,asset_code,asset_name,acquisition_date,acquisition_cost_idr,salvage_value_idr,useful_life_months,asset_account_id,depreciation_account_id,accumulated_account_id,status) VALUES(1,?1,?2,?3,?4,?5,?6,?7,?8,?9,'ACTIVE')",params![asset_code.trim(),asset_name.trim(),acquisition_date,acquisition_cost_idr,salvage_value_idr,useful_life_months,asset_acct,dep_acct,accum_acct]){return err(e.into())}
  let id=tx.last_insert_rowid();
+ if let Err(e)=tx.execute("INSERT INTO fixed_asset_acquisitions(company_id,asset_id,journal_entry_id) VALUES(1,?1,?2)",params![id,jid]){return err(e.into())}
  if let Err(e)=tx.execute("INSERT INTO audit_events(company_id,event_type,entity_type,entity_id,details_json) VALUES(1,'FIXED_ASSET_CREATED','fixed_asset',?1,?2)",params![id,serde_json::json!({"asset_code":asset_code,"cost_idr":acquisition_cost_idr}).to_string()]){return err(e.into())}
  if let Err(e)=tx.commit(){return err(e.into())}
  Ok(id)
@@ -632,7 +635,7 @@ fn post_monthly_depreciation(app:tauri::AppHandle,period:String)->AppResult<i64>
  drop(st);
  let mut posted=0i64;
  for (id,code,name,acq,cost,salvage,life,accum,dep_acct,accum_acct) in assets {
-   if period<=acq[..7]{continue}
+   if period.as_str()<=&acq[..7]{continue}
    let exists:i64=match tx.query_row("SELECT COUNT(*) FROM fixed_asset_depreciations WHERE company_id=1 AND asset_id=?1 AND period=?2",params![id,period],|r|r.get(0)){Ok(v)=>v,Err(e)=>return err(e.into())};
    if exists>0{continue}
    let amount=monthly_depreciation_amount(cost,salvage,life,accum);
@@ -674,6 +677,7 @@ mod tests {
         c.execute_batch(MIGRATION_005).unwrap();
         c.execute_batch(MIGRATION_006).unwrap();
         c.execute_batch(MIGRATION_007).unwrap();
+        c.execute_batch(MIGRATION_008).unwrap();
         c.execute("INSERT INTO companies(id,name,legal_name,base_currency) VALUES(1,'Test Co','Test Co','IDR')", []).unwrap();
         let tx = c.transaction().unwrap();
         seed_accounts(&tx).unwrap();
