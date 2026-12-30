@@ -18,6 +18,8 @@ type InventoryItem = { id:number; itemCode:string; name:string; itemType:string;
 type Warehouse = { id:number; warehouseCode:string; name:string };
 type StockBalance = { itemId:number; itemCode:string; itemName:string; warehouseId:number; warehouseName:string; qtyMilli:number; stockValueIdr:number; averageCostIdr:number };
 type StockMovement = { id:number; movementNumber:string; movementDate:string; itemName:string; warehouseName:string; movementType:string; qtyMilli:number; unitCostIdr:number; totalCostIdr:number; notes?:string|null };
+type FixedAsset = { id:number; assetCode:string; assetName:string; acquisitionDate:string; acquisitionCostIdr:number; salvageValueIdr:number; usefulLifeMonths:number; accumulatedDepreciationIdr:number; bookValueIdr:number; status:string };
+type DepreciationEntry = { id:number; assetCode:string; assetName:string; period:string; depreciationDate:string; amountIdr:number; journalEntryId:number };
 const money = (n: number) => new Intl.NumberFormat("id-ID", { style: "currency", currency: "IDR", maximumFractionDigits: 0 }).format(n || 0);
 const today = new Date();
 const monthStart = new Date(today.getFullYear(), today.getMonth(), 1).toISOString().slice(0,10);
@@ -103,6 +105,17 @@ export default function App() {
   const [stockUnitCost, setStockUnitCost] = useState("0");
   const [stockCounterpart, setStockCounterpart] = useState("");
   const [stockNotes, setStockNotes] = useState("");
+  const [fixedAssets, setFixedAssets] = useState<FixedAsset[]>([]);
+  const [depreciationEntries, setDepreciationEntries] = useState<DepreciationEntry[]>([]);
+  const [showAssetForm, setShowAssetForm] = useState(false);
+  const [assetCode, setAssetCode] = useState("");
+  const [assetName, setAssetName] = useState("");
+  const [assetDate, setAssetDate] = useState(dateEnd);
+  const [assetCost, setAssetCost] = useState("");
+  const [assetSalvage, setAssetSalvage] = useState("0");
+  const [assetLife, setAssetLife] = useState("60");
+  const [assetPaymentAccount, setAssetPaymentAccount] = useState("");
+  const [depreciationPeriod, setDepreciationPeriod] = useState(dateEnd.slice(0,7));
 
   const refresh = async () => {
     setLoading(true); setMessage("");
@@ -134,6 +147,14 @@ export default function App() {
         if (!stockItem && its.some(x=>x.itemType==="STOCK")) setStockItem(String(its.find(x=>x.itemType==="STOCK")!.id));
         if (!stockWarehouse && whs.length) setStockWarehouse(String(whs[0].id));
         if (!stockCounterpart && a.length) setStockCounterpart(String(a.find(x=>stockType==="RECEIPT" ? x.code==="1100" : x.code==="5100")?.id ?? a[0].id));
+      }
+      if (page === "Fixed Assets") {
+        const [assets,depreciations] = await Promise.all([
+          invoke<FixedAsset[]>("list_fixed_assets"),
+          invoke<DepreciationEntry[]>("list_depreciation_entries")
+        ]);
+        setFixedAssets(assets); setDepreciationEntries(depreciations);
+        if (!assetPaymentAccount && a.length) setAssetPaymentAccount(String(a.find(x=>x.code==="1100")?.id ?? a[0].id));
       }
       if (page === "Purchasing") {
         const [ss,bills,pays] = await Promise.all([
@@ -300,6 +321,23 @@ export default function App() {
     } catch(error){setMessage(String(error));}
   };
 
+
+  const saveFixedAsset = async (e:React.FormEvent) => {
+    e.preventDefault();
+    try {
+      await invoke("create_fixed_asset",{assetCode,assetName,acquisitionDate:assetDate,acquisitionCostIdr:Number(assetCost),salvageValueIdr:Number(assetSalvage),usefulLifeMonths:Number(assetLife),paymentAccountId:Number(assetPaymentAccount)});
+      setAssetCode("");setAssetName("");setAssetCost("");setAssetSalvage("0");setShowAssetForm(false);
+      setMessage("Fixed asset acquisition posted to the general ledger.");await refresh();
+    } catch(error){setMessage(String(error));}
+  };
+  const runDepreciation = async () => {
+    if(!window.confirm("Post straight-line depreciation for all eligible active assets for "+depreciationPeriod+"? This creates permanent journal entries.")) return;
+    try {
+      const count=await invoke<number>("post_monthly_depreciation",{period:depreciationPeriod});
+      setMessage(count+" asset depreciation entries posted. Existing periods are skipped.");await refresh();
+    } catch(error){setMessage(String(error));}
+  };
+
   const reverseJournal = async (entry: JournalEntry) => {
     const reason = window.prompt(`Reason for reversing ${entry.entryNumber}:`);
     if (!reason?.trim()) return;
@@ -312,7 +350,7 @@ export default function App() {
 
   const nav = [
     { group: "WORKSPACE", items: [{ name: "Dashboard", icon: LayoutDashboard }, { name: "Accounting", icon: Wallet }, { name: "Profit & Loss", icon: FileChartColumn }, { name: "Trial Balance", icon: BookOpen }, { name: "Balance Sheet", icon: ChartNoAxesCombined }] },
-    { group: "OPERATIONS", items: [{ name: "Sales", icon: ShoppingCart }, { name: "Purchasing", icon: Package }, { name: "Inventory", icon: Boxes }, { name: "Expenses", icon: ArrowDownLeft }, { name: "Assets & HR", icon: BriefcaseBusiness }] },
+    { group: "OPERATIONS", items: [{ name: "Sales", icon: ShoppingCart }, { name: "Purchasing", icon: Package }, { name: "Inventory", icon: Boxes }, { name: "Expenses", icon: ArrowDownLeft }, { name: "Fixed Assets", icon: BriefcaseBusiness }] },
   ];
   const isReport = ["Profit & Loss", "Trial Balance", "Balance Sheet"].includes(page);
   const title = page === "Dashboard" ? "Business overview" : page;
@@ -326,7 +364,7 @@ export default function App() {
     <main className="main">
       <header className="topbar"><div className="crumb">Workspace <span>/</span> {page}</div><div className="top-actions"><span className="offline"><i/> Offline-ready</span><button className="icon-btn" onClick={() => void refresh()} title="Refresh"><RefreshCw size={17}/></button><div className="avatar">AD</div></div></header>
       <section className="content">
-        <div className="page-heading"><div><div className="eyebrow">FINANCE & OPERATIONS</div><h1>{title}</h1><p>{page === "Dashboard" ? "Ringkasan performa keuangan bisnis Anda." : "Monitor and manage your business records."}</p></div><div className="heading-actions"><button className="btn secondary" onClick={() => window.print()}><FileText size={16}/> Export PDF</button><button className="btn primary" onClick={() => page === "Sales" ? setShowInvoice(true) : page === "Expenses" ? setShowExpense(true) : page === "Purchasing" ? setShowPurchaseBill(true) : setShowJournal(true)}><Plus size={17}/>{page === "Sales" ? "New Invoice" : page === "Expenses" ? "New Expense" : page === "Purchasing" ? "New Purchase Bill" : "New Journal"}</button></div></div>
+        <div className="page-heading"><div><div className="eyebrow">FINANCE & OPERATIONS</div><h1>{title}</h1><p>{page === "Dashboard" ? "Ringkasan performa keuangan bisnis Anda." : "Monitor and manage your business records."}</p></div><div className="heading-actions"><button className="btn secondary" onClick={() => window.print()}><FileText size={16}/> Export PDF</button><button className="btn primary" onClick={() => page === "Sales" ? setShowInvoice(true) : page === "Expenses" ? setShowExpense(true) : page === "Purchasing" ? setShowPurchaseBill(true) : page === "Fixed Assets" ? setShowAssetForm(true) : setShowJournal(true)}><Plus size={17}/>{page === "Sales" ? "New Invoice" : page === "Expenses" ? "New Expense" : page === "Purchasing" ? "New Purchase Bill" : page === "Fixed Assets" ? "New Asset" : "New Journal"}</button></div></div>
         <div className="filters"><label>FROM<input type="date" value={start} onChange={e => setStart(e.target.value)}/></label><label>TO<input type="date" value={end} onChange={e => setEnd(e.target.value)}/></label><button className="btn secondary small" onClick={() => void refresh()}><RefreshCw size={14}/> Apply filters</button><span className="updated">{loading ? "Updating…" : "Local database"}</span></div>
         {message && <div className="notice" role="status">{message}<button onClick={() => setMessage("")}>×</button></div>}
         {page === "Dashboard" && <>
@@ -377,6 +415,37 @@ export default function App() {
         </>}
 
 
+
+        {page === "Fixed Assets" && <>
+          <div className="dashboard-grid">
+            <section className="panel insight-panel">
+              <div className="panel-head"><div><h2>Fixed asset register</h2><p>Acquisition cost, accumulated depreciation and net book value.</p></div><BriefcaseBusiness size={19}/></div>
+              <div className="snapshot"><span>Registered assets</span><strong>{fixedAssets.length}</strong></div>
+              <div className="snapshot"><span>Gross asset cost</span><strong>{money(fixedAssets.reduce((n,x)=>n+x.acquisitionCostIdr,0))}</strong></div>
+              <div className="snapshot"><span>Net book value</span><strong>{money(fixedAssets.reduce((n,x)=>n+x.bookValueIdr,0))}</strong></div>
+              <p className="muted">Straight-line depreciation with residual value protection. Acquisition and monthly depreciation automatically create posted accounting journals.</p>
+              <button className="btn primary" onClick={()=>setShowAssetForm(v=>!v)}><Plus size={15}/> Register fixed asset</button>
+            </section>
+            <section className="panel">
+              <div className="panel-head"><div><h2>Monthly depreciation</h2><p>Post one monthly period for all eligible assets.</p></div><Activity size={19}/></div>
+              <label>DEPRECIATION PERIOD<input type="month" value={depreciationPeriod} onChange={e=>setDepreciationPeriod(e.target.value)}/></label>
+              <p className="muted">Depreciation starts in the month after acquisition. Duplicate periods are skipped; depreciation stops at the residual value.</p>
+              <button className="btn primary" onClick={()=>void runDepreciation()} disabled={!fixedAssets.some(x=>x.status==="ACTIVE")}>Post monthly depreciation</button>
+            </section>
+          </div>
+          {showAssetForm && <section className="panel">
+            <div className="panel-head"><div><h2>Register new asset</h2><p>Acquisition is posted immediately as Debit Fixed Assets · Credit Cash/Bank.</p></div><button className="btn secondary small" onClick={()=>setShowAssetForm(false)}>Close</button></div>
+            <form className="customer-form" onSubmit={saveFixedAsset}>
+              <div className="form-grid"><label>ASSET CODE<input value={assetCode} onChange={e=>setAssetCode(e.target.value)} placeholder="FA-0001" required/></label><label>ASSET NAME<input value={assetName} onChange={e=>setAssetName(e.target.value)} placeholder="Office equipment" required/></label></div>
+              <div className="form-grid"><label>ACQUISITION DATE<input type="date" value={assetDate} onChange={e=>setAssetDate(e.target.value)} required/></label><label>ACQUISITION COST (IDR)<input type="number" min="1" value={assetCost} onChange={e=>setAssetCost(e.target.value)} required/></label></div>
+              <div className="form-grid"><label>RESIDUAL VALUE (IDR)<input type="number" min="0" value={assetSalvage} onChange={e=>setAssetSalvage(e.target.value)} required/></label><label>USEFUL LIFE (MONTHS)<input type="number" min="1" value={assetLife} onChange={e=>setAssetLife(e.target.value)} required/></label></div>
+              <label>PAYMENT ACCOUNT<select value={assetPaymentAccount} onChange={e=>setAssetPaymentAccount(e.target.value)} required>{accounts.filter(a=>a.account_type==="ASSET"&&!["1200","1300","1500","1600"].includes(a.code)).map(a=><option key={a.id} value={a.id}>{a.code} — {a.name}</option>)}</select></label>
+              <button className="btn primary" type="submit">Save and post acquisition</button>
+            </form>
+          </section>}
+          <section className="panel table-panel"><div className="panel-head"><div><h2>Asset register</h2><p>Net book value is acquisition cost less posted depreciation.</p></div><span className="pill">{fixedAssets.length} assets</span></div><div className="table-wrap"><table><thead><tr><th>CODE</th><th>ASSET</th><th>ACQUIRED</th><th className="right">COST</th><th className="right">ACCUM. DEP.</th><th className="right">BOOK VALUE</th><th>LIFE</th><th>STATUS</th></tr></thead><tbody>{fixedAssets.map(x=><tr key={x.id}><td className="mono">{x.assetCode}</td><td>{x.assetName}</td><td>{x.acquisitionDate}</td><td className="right mono">{money(x.acquisitionCostIdr)}</td><td className="right mono">{money(x.accumulatedDepreciationIdr)}</td><td className="right mono">{money(x.bookValueIdr)}</td><td>{x.usefulLifeMonths} mo</td><td><span className="type-pill">{x.status}</span></td></tr>)}</tbody></table>{!fixedAssets.length&&<div className="empty">No fixed assets registered.</div>}</div></section>
+          <section className="panel table-panel"><div className="panel-head"><div><h2>Depreciation history</h2><p>Posted monthly depreciation journals.</p></div><span className="pill">{depreciationEntries.length} entries</span></div><div className="table-wrap"><table><thead><tr><th>PERIOD</th><th>ASSET</th><th>POSTING DATE</th><th className="right">AMOUNT</th><th>JOURNAL ID</th></tr></thead><tbody>{depreciationEntries.map(x=><tr key={x.id}><td className="mono">{x.period}</td><td><b>{x.assetCode}</b><br/>{x.assetName}</td><td>{x.depreciationDate}</td><td className="right mono">{money(x.amountIdr)}</td><td className="mono">#{x.journalEntryId}</td></tr>)}</tbody></table>{!depreciationEntries.length&&<div className="empty">No depreciation has been posted yet.</div>}</div></section>
+        </>}
         {page === "Inventory" && <>
           <div className="dashboard-grid">
             <section className="panel">
