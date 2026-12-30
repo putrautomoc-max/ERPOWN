@@ -10,6 +10,7 @@ const MIGRATION_003: &str = include_str!("../migrations/003_business_modules.sql
 const MIGRATION_004: &str = include_str!("../migrations/004_customer_payments.sql");
 const MIGRATION_005: &str = include_str!("../migrations/005_supplier_payments.sql");
 const MIGRATION_006: &str = include_str!("../migrations/006_inventory.sql");
+const MIGRATION_007: &str = include_str!("../migrations/007_fixed_asset_depreciation.sql");
 
 #[derive(Debug, thiserror::Error)]
 enum AppError {
@@ -44,7 +45,9 @@ fn initialize(app: &tauri::AppHandle) -> Result<(), AppError> {
     conn.execute_batch(MIGRATION_004)?;
     conn.execute_batch(MIGRATION_005)?;
     conn.execute_batch(MIGRATION_006)?;
+    conn.execute_batch(MIGRATION_007)?;
     conn.execute("INSERT OR IGNORE INTO companies(id,name,legal_name,base_currency) VALUES(1,'My Company','My Company','IDR')", [])?;
+    conn.execute("INSERT OR IGNORE INTO accounts(company_id,code,name,account_type,normal_balance,is_group) VALUES(1,'1600','Accumulated Depreciation','ASSET','CREDIT',0)", [])?;
     let count: i64 = conn.query_row("SELECT COUNT(*) FROM accounts WHERE company_id=1", [], |r| r.get(0))?;
     if count == 0 {
         let tx = conn.transaction()?;
@@ -60,6 +63,7 @@ fn seed_accounts(tx: &Transaction<'_>) -> rusqlite::Result<()> {
         ("1200","Accounts Receivable","ASSET","DEBIT"),
         ("1300","Inventory","ASSET","DEBIT"),
         ("1500","Fixed Assets","ASSET","DEBIT"),
+        ("1600","Accumulated Depreciation","ASSET","CREDIT"),
         ("2000","LIABILITIES","LIABILITY","CREDIT"),
         ("2100","Accounts Payable","LIABILITY","CREDIT"),
         ("2200","Tax Payable","LIABILITY","CREDIT"),
@@ -571,10 +575,87 @@ fn post_stock_movement(app:tauri::AppHandle,movement_date:String,item_id:i64,war
     Ok(mid)
 }
 
-pub fn run(){
+pub 
+#[derive(Serialize)]
+#[serde(rename_all="camelCase")]
+struct FixedAssetRow { id:i64, asset_code:String, asset_name:String, acquisition_date:String, acquisition_cost_idr:i64, salvage_value_idr:i64, useful_life_months:i64, accumulated_depreciation_idr:i64, book_value_idr:i64, status:String }
+#[derive(Serialize)]
+#[serde(rename_all="camelCase")]
+struct DepreciationRow { id:i64, asset_code:String, asset_name:String, period:String, depreciation_date:String, amount_idr:i64, journal_entry_id:i64 }
+
+#[tauri::command]
+fn list_fixed_assets(app:tauri::AppHandle)->AppResult<Vec<FixedAssetRow>>{
+ let c=match connect(&app){Ok(v)=>v,Err(e)=>return err(e)};
+ let mut st=match c.prepare("SELECT id,asset_code,asset_name,acquisition_date,acquisition_cost_idr,salvage_value_idr,useful_life_months,accumulated_depreciation_idr,acquisition_cost_idr-accumulated_depreciation_idr,status FROM fixed_assets WHERE company_id=1 ORDER BY asset_code"){Ok(v)=>v,Err(e)=>return err(e.into())};
+ st.query_map([],|r|Ok(FixedAssetRow{id:r.get(0)?,asset_code:r.get(1)?,asset_name:r.get(2)?,acquisition_date:r.get(3)?,acquisition_cost_idr:r.get(4)?,salvage_value_idr:r.get(5)?,useful_life_months:r.get(6)?,accumulated_depreciation_idr:r.get(7)?,book_value_idr:r.get(8)?,status:r.get(9)?})).and_then(|x|x.collect()).map_err(|e|e.to_string())
+}
+#[tauri::command]
+fn list_depreciation_entries(app:tauri::AppHandle)->AppResult<Vec<DepreciationRow>>{
+ let c=match connect(&app){Ok(v)=>v,Err(e)=>return err(e)};
+ let mut st=match c.prepare("SELECT d.id,f.asset_code,f.asset_name,d.period,d.depreciation_date,d.amount_idr,d.journal_entry_id FROM fixed_asset_depreciations d JOIN fixed_assets f ON f.id=d.asset_id WHERE d.company_id=1 ORDER BY d.period DESC,d.id DESC LIMIT 500"){Ok(v)=>v,Err(e)=>return err(e.into())};
+ st.query_map([],|r|Ok(DepreciationRow{id:r.get(0)?,asset_code:r.get(1)?,asset_name:r.get(2)?,period:r.get(3)?,depreciation_date:r.get(4)?,amount_idr:r.get(5)?,journal_entry_id:r.get(6)?})).and_then(|x|x.collect()).map_err(|e|e.to_string())
+}
+#[tauri::command]
+fn create_fixed_asset(app:tauri::AppHandle,asset_code:String,asset_name:String,acquisition_date:String,acquisition_cost_idr:i64,salvage_value_idr:i64,useful_life_months:i64,payment_account_id:i64)->AppResult<i64>{
+ if asset_code.trim().is_empty()||asset_name.trim().is_empty()||NaiveDate::parse_from_str(&acquisition_date,"%Y-%m-%d").is_err()||acquisition_cost_idr<=0||salvage_value_idr<0||salvage_value_idr>=acquisition_cost_idr||useful_life_months<=0{return Err("Data aset tidak valid. Periksa tanggal, harga perolehan, nilai residu, dan umur manfaat.".into())}
+ let mut c=match connect(&app){Ok(v)=>v,Err(e)=>return err(e)};
+ let tx=match c.transaction(){Ok(v)=>v,Err(e)=>return err(e.into())};
+ let (asset_acct,dep_acct,accum_acct):(i64,i64,i64)=match tx.query_row("SELECT id,(SELECT id FROM accounts WHERE company_id=1 AND code='5900'),(SELECT id FROM accounts WHERE company_id=1 AND code='1600') FROM accounts WHERE company_id=1 AND code='1500'",[],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?))){Ok(v)=>v,Err(e)=>return err(e.into())};
+ let pay_ok:i64=match tx.query_row("SELECT COUNT(*) FROM accounts WHERE id=?1 AND company_id=1 AND is_active=1 AND is_group=0 AND account_type='ASSET' AND code NOT IN ('1200','1300','1500','1600')",[payment_account_id],|r|r.get(0)){Ok(v)=>v,Err(e)=>return err(e.into())};
+ if pay_ok!=1{return Err("Akun pembayaran harus akun kas/bank yang aktif.".into())}
+ let seq:i64=match tx.query_row("SELECT COUNT(*)+1 FROM fixed_assets WHERE company_id=1",[],|r|r.get(0)){Ok(v)=>v,Err(e)=>return err(e.into())};
+ let jseq:i64=match tx.query_row("SELECT COUNT(*)+1 FROM journal_entries WHERE company_id=1",[],|r|r.get(0)){Ok(v)=>v,Err(e)=>return err(e.into())};
+ let jno=format!("JV-{:06}",jseq);
+ if let Err(e)=tx.execute("INSERT INTO journal_entries(company_id,entry_number,entry_date,memo,status) VALUES(1,?1,?2,?3,'DRAFT')",params![jno,acquisition_date,format!("Fixed asset acquisition {}",asset_code.trim())]){return err(e.into())}
+ let jid=tx.last_insert_rowid();
+ if let Err(e)=tx.execute("INSERT INTO journal_lines(journal_entry_id,account_id,description,debit_idr,credit_idr) VALUES(?1,?2,?3,?4,0)",params![jid,asset_acct,asset_name.trim(),acquisition_cost_idr]){return err(e.into())}
+ if let Err(e)=tx.execute("INSERT INTO journal_lines(journal_entry_id,account_id,description,debit_idr,credit_idr) VALUES(?1,?2,?3,0,?4)",params![jid,payment_account_id,asset_name.trim(),acquisition_cost_idr]){return err(e.into())}
+ if let Err(e)=tx.execute("UPDATE journal_entries SET status='POSTED',posted_at=CURRENT_TIMESTAMP WHERE id=?1",[jid]){return err(e.into())}
+ if let Err(e)=tx.execute("INSERT INTO fixed_assets(company_id,asset_code,asset_name,acquisition_date,acquisition_cost_idr,salvage_value_idr,useful_life_months,asset_account_id,depreciation_account_id,accumulated_account_id,status) VALUES(1,?1,?2,?3,?4,?5,?6,?7,?8,?9,'ACTIVE')",params![asset_code.trim(),asset_name.trim(),acquisition_date,acquisition_cost_idr,salvage_value_idr,useful_life_months,asset_acct,dep_acct,accum_acct]){return err(e.into())}
+ let id=tx.last_insert_rowid();
+ if let Err(e)=tx.execute("INSERT INTO audit_events(company_id,event_type,entity_type,entity_id,details_json) VALUES(1,'FIXED_ASSET_CREATED','fixed_asset',?1,?2)",params![id,serde_json::json!({"asset_code":asset_code,"cost_idr":acquisition_cost_idr}).to_string()]){return err(e.into())}
+ if let Err(e)=tx.commit(){return err(e.into())}
+ Ok(id)
+}
+#[tauri::command]
+fn post_monthly_depreciation(app:tauri::AppHandle,period:String)->AppResult<i64>{
+ let first=NaiveDate::parse_from_str(&format!("{}-01",period),"%Y-%m-%d").map_err(|_|"Periode harus berformat YYYY-MM.".to_string())?;
+ let next_month=if first.month()==12{NaiveDate::from_ymd_opt(first.year()+1,1,1)}else{NaiveDate::from_ymd_opt(first.year(),first.month()+1,1)}.ok_or("Periode tidak valid.")?;
+ let dep_date=next_month.pred_opt().ok_or("Tanggal periode tidak valid.")?.format("%Y-%m-%d").to_string();
+ let mut c=match connect(&app){Ok(v)=>v,Err(e)=>return err(e)};
+ let tx=match c.transaction(){Ok(v)=>v,Err(e)=>return err(e.into())};
+ let mut st=match tx.prepare("SELECT id,asset_code,asset_name,acquisition_date,acquisition_cost_idr,salvage_value_idr,useful_life_months,accumulated_depreciation_idr,depreciation_account_id,accumulated_account_id FROM fixed_assets WHERE company_id=1 AND status='ACTIVE' ORDER BY asset_code"){Ok(v)=>v,Err(e)=>return err(e.into())};
+ let assets=match st.query_map([],|r|Ok((r.get::<_,i64>(0)?,r.get::<_,String>(1)?,r.get::<_,String>(2)?,r.get::<_,String>(3)?,r.get::<_,i64>(4)?,r.get::<_,i64>(5)?,r.get::<_,i64>(6)?,r.get::<_,i64>(7)?,r.get::<_,i64>(8)?,r.get::<_,i64>(9)?))).and_then(|x|x.collect::<rusqlite::Result<Vec<_>>>()){Ok(v)=>v,Err(e)=>return err(e.into())};
+ drop(st);
+ let mut posted=0i64;
+ for (id,code,name,acq,cost,salvage,life,accum,dep_acct,accum_acct) in assets {
+   if period<=acq[..7]{continue}
+   let exists:i64=match tx.query_row("SELECT COUNT(*) FROM fixed_asset_depreciations WHERE company_id=1 AND asset_id=?1 AND period=?2",params![id,period],|r|r.get(0)){Ok(v)=>v,Err(e)=>return err(e.into())};
+   if exists>0{continue}
+   let depreciable=cost-salvage;
+   let monthly=(depreciable+life/2)/life;
+   let amount=monthly.min(depreciable-accum);
+   if amount<=0{continue}
+   let jseq:i64=match tx.query_row("SELECT COUNT(*)+1 FROM journal_entries WHERE company_id=1",[],|r|r.get(0)){Ok(v)=>v,Err(e)=>return err(e.into())};
+   let jno=format!("JV-{:06}",jseq);
+   if let Err(e)=tx.execute("INSERT INTO journal_entries(company_id,entry_number,entry_date,memo,status) VALUES(1,?1,?2,?3,'DRAFT')",params![jno,dep_date,format!("Depreciation {} {}",code,period)]){return err(e.into())}
+   let jid=tx.last_insert_rowid();
+   if let Err(e)=tx.execute("INSERT INTO journal_lines(journal_entry_id,account_id,description,debit_idr,credit_idr) VALUES(?1,?2,?3,?4,0)",params![jid,dep_acct,name,amount]){return err(e.into())}
+   if let Err(e)=tx.execute("INSERT INTO journal_lines(journal_entry_id,account_id,description,debit_idr,credit_idr) VALUES(?1,?2,?3,0,?4)",params![jid,accum_acct,name,amount]){return err(e.into())}
+   if let Err(e)=tx.execute("UPDATE journal_entries SET status='POSTED',posted_at=CURRENT_TIMESTAMP WHERE id=?1",[jid]){return err(e.into())}
+   if let Err(e)=tx.execute("INSERT INTO fixed_asset_depreciations(company_id,asset_id,period,depreciation_date,amount_idr,journal_entry_id) VALUES(1,?1,?2,?3,?4,?5)",params![id,period,dep_date,amount,jid]){return err(e.into())}
+   if let Err(e)=tx.execute("UPDATE fixed_assets SET accumulated_depreciation_idr=accumulated_depreciation_idr+?1 WHERE id=?2",params![amount,id]){return err(e.into())}
+   if let Err(e)=tx.execute("INSERT INTO audit_events(company_id,event_type,entity_type,entity_id,details_json) VALUES(1,'ASSET_DEPRECIATION_POSTED','fixed_asset',?1,?2)",params![id,serde_json::json!({"period":period,"amount_idr":amount}).to_string()]){return err(e.into())}
+   posted+=1;
+ }
+ if let Err(e)=tx.commit(){return err(e.into())}
+ Ok(posted)
+}
+
+fn run(){
     tauri::Builder::default()
       .setup(|app| { initialize(app.handle()).map_err(|e| std::io::Error::other(e.to_string()))?; Ok(()) })
-      .invoke_handler(tauri::generate_handler![list_accounts,create_and_post_journal,get_dashboard,get_profit_loss,get_trial_balance,get_balance_sheet,list_journal_entries,get_general_ledger,reverse_journal,list_customers,create_customer,list_sales_invoices,create_sales_invoice,list_customer_payments,receive_customer_payment,list_expenses,create_and_post_expense,list_suppliers,create_supplier,list_purchase_bills,create_purchase_bill,list_supplier_payments,make_supplier_payment,list_items,create_item,list_warehouses,create_warehouse,list_stock_balances,list_stock_movements,post_stock_movement])
+      .invoke_handler(tauri::generate_handler![list_accounts,create_and_post_journal,get_dashboard,get_profit_loss,get_trial_balance,get_balance_sheet,list_journal_entries,get_general_ledger,reverse_journal,list_customers,create_customer,list_sales_invoices,create_sales_invoice,list_customer_payments,receive_customer_payment,list_expenses,create_and_post_expense,list_suppliers,create_supplier,list_purchase_bills,create_purchase_bill,list_supplier_payments,make_supplier_payment,list_items,create_item,list_warehouses,create_warehouse,list_stock_balances,list_stock_movements,post_stock_movement,list_fixed_assets,list_depreciation_entries,create_fixed_asset,post_monthly_depreciation])
       .run(tauri::generate_context!())
       .expect("error while running ERPOWN");
 }
@@ -591,6 +672,7 @@ mod tests {
         c.execute_batch(MIGRATION_004).unwrap();
         c.execute_batch(MIGRATION_005).unwrap();
         c.execute_batch(MIGRATION_006).unwrap();
+        c.execute_batch(MIGRATION_007).unwrap();
         c.execute("INSERT INTO companies(id,name,legal_name,base_currency) VALUES(1,'Test Co','Test Co','IDR')", []).unwrap();
         let tx = c.transaction().unwrap();
         seed_accounts(&tx).unwrap();
