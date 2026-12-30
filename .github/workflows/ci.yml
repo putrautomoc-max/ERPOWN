@@ -15,9 +15,9 @@ jobs:
     steps:
       - name: Download source archive
         run: |
-          curl -L https://github.com/putrautomoc-max/ERPOWN/archive/refs/heads/rusterp-foundation.zip -o source.zip
+          curl -L https://github.com/putrautomoc-max/ERPOWN/archive/${{ github.sha }}.zip -o source.zip
           unzip -q source.zip
-          cp -R ERPOWN-rusterp-foundation/. .
+          cp -R ERPOWN-${{ github.sha }}/. .
       - uses: actions/setup-node@v4
         with:
           node-version: 22
