@@ -1,6 +1,5 @@
 use chrono::{Datelike, NaiveDate};
 use rusqlite::{params, Connection, Transaction};
-use serde::{Deserialize, Serialize};
 use std::{collections::HashSet, fs, path::PathBuf};
 use tauri::Manager;
 
