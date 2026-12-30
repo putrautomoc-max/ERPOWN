@@ -1,7 +1,7 @@
 use chrono::{Datelike, NaiveDate};
 use rusqlite::{params, Connection, Transaction};
 use serde::{Deserialize, Serialize};
-use std::{fs, path::PathBuf};
+use std::{collections::HashSet, fs, path::PathBuf};
 use tauri::Manager;
 
 const MIGRATION_001: &str = include_str!("../migrations/001_initial.sql");
@@ -701,8 +701,9 @@ fn post_payroll_run(app:tauri::AppHandle,period:String,lines:Vec<PayrollInput>)-
  if lines.is_empty(){return Err("Tidak ada karyawan untuk diproses.".into())}
  let mut c=match connect(&app){Ok(v)=>v,Err(e)=>return err(e)};
  let tx=match c.transaction(){Ok(v)=>v,Err(e)=>return err(e.into())};
- let mut gross=0_i64;let mut deductions=0_i64;let mut net=0_i64;let mut details=Vec::new();
+ let mut gross=0_i64;let mut deductions=0_i64;let mut net=0_i64;let mut details=Vec::new();let mut employee_ids=HashSet::new();
  for line in &lines {
+  if !employee_ids.insert(line.employee_id){return Err("Karyawan yang sama tidak boleh dimasukkan dua kali.".into())}
   if line.allowance_idr<0||line.deduction_idr<0{return Err("Tunjangan dan potongan tidak boleh negatif.".into())}
   let emp:Option<(String,i64,String)>=match tx.query_row("SELECT full_name,base_salary_idr,employment_status FROM employees WHERE id=?1 AND company_id=1",[line.employee_id],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?))){Ok(v)=>Some(v),Err(rusqlite::Error::QueryReturnedNoRows)=>None,Err(e)=>return err(e.into())};
   let Some((name,base,status))=emp else{return Err("Data karyawan tidak ditemukan.".into())};
@@ -710,7 +711,9 @@ fn post_payroll_run(app:tauri::AppHandle,period:String,lines:Vec<PayrollInput>)-
   let g=match base.checked_add(line.allowance_idr){Some(v)=>v,None=>return Err("Nominal gaji melebihi batas.".into())};
   if line.deduction_idr>g{return Err(format!("Potongan melebihi penghasilan: {}.",name).into())}
   let n=g-line.deduction_idr;
-  gross+=g;deductions+=line.deduction_idr;net+=n;
+  gross=gross.checked_add(g).ok_or("Total gaji bruto melebihi batas.")?;
+  deductions=deductions.checked_add(line.deduction_idr).ok_or("Total potongan melebihi batas.")?;
+  net=net.checked_add(n).ok_or("Total gaji bersih melebihi batas.")?;
   details.push((line.employee_id,base,line.allowance_idr,line.deduction_idr,n));
  }
  if net<=0||gross<=0{return Err("Total gaji bersih harus lebih dari nol.".into())}
@@ -822,6 +825,17 @@ mod tests {
         assert_eq!(monthly_depreciation_amount(1_000_000,100_000,12,0),75_000);
         assert_eq!(monthly_depreciation_amount(1_000_000,100_000,12,890_000),10_000);
         assert_eq!(monthly_depreciation_amount(1_000_000,100_000,12,900_000),0);
+    }
+
+    #[test]
+    fn payroll_migrations_create_payment_and_reference_tables() {
+        let c=test_db();
+        let n:i64=c.query_row("SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name IN ('payroll_runs','payroll_lines','payroll_payments','payroll_payment_details')",[],|r|r.get(0)).unwrap();
+        assert_eq!(n,4);
+        let payable:i64=c.query_row("SELECT COUNT(*) FROM accounts WHERE company_id=1 AND code='2300'",[],|r|r.get(0)).unwrap();
+        let deductions:i64=c.query_row("SELECT COUNT(*) FROM accounts WHERE company_id=1 AND code='2400'",[],|r|r.get(0)).unwrap();
+        assert_eq!(payable,1);
+        assert_eq!(deductions,1);
     }
 
     #[test]
