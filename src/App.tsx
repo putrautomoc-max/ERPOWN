@@ -1,32 +1,10 @@
 import { useEffect, useMemo, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
+import { money } from "./lib/format";
+import type { Summary, Account, ReportRow, JournalEntry, Customer, SalesInvoice, CustomerPayment, ExpenseRow, Supplier, PurchaseBill, SupplierPayment, InventoryItem, Warehouse, StockBalance, StockMovement, FixedAsset, DepreciationEntry, Employee, PayrollRun, PayrollPayment } from "./types";
 import { Bar, BarChart, CartesianGrid, ResponsiveContainer, Tooltip, XAxis, YAxis } from "recharts";
 import { Activity, ArrowDownLeft, ArrowUpRight, BookOpen, Boxes, BriefcaseBusiness, ChartNoAxesCombined, ChevronDown, CircleHelp, FileChartColumn, FileText, LayoutDashboard, Package, Plus, RefreshCw, Search, Settings, ShoppingCart, Wallet } from "lucide-react";
 
-type Summary = { revenue: number; expenses: number; net_profit: number; margin: number; months: { month: string; revenue: number; expenses: number }[] };
-type Account = { id: number; code: string; name: string; account_type: string; normal_balance: string };
-type ReportRow = { code: string; name: string; amount: number };
-type JournalEntry = { id:number; entryNumber:string; entryDate:string; memo:string; amount:number; status:string };
-type Customer = { id:number; customerCode:string; name:string; email?:string|null; phone?:string|null; address?:string|null };
-type SalesInvoice = { id:number; invoiceNumber:string; customerName:string; invoiceDate:string; dueDate?:string|null; totalIdr:number; paidIdr:number; status:string };
-type CustomerPayment = { id:number; paymentNumber:string; invoiceNumber:string; customerName:string; paymentDate:string; amountIdr:number; reference?:string|null };
-type ExpenseRow = { id:number; expenseNumber:string; expenseDate:string; description:string; accountName:string; amountIdr:number; status:string };
-type Supplier = { id:number; supplierCode:string; name:string; email?:string|null; phone?:string|null };
-type PurchaseBill = { id:number; billNumber:string; supplierName:string; billDate:string; dueDate?:string|null; description:string; totalIdr:number; paidIdr:number; status:string };
-type SupplierPayment = { id:number; paymentNumber:string; billNumber:string; supplierName:string; paymentDate:string; amountIdr:number; reference?:string|null };
-type InventoryItem = { id:number; itemCode:string; name:string; itemType:string; stockUom:string; defaultSalesPriceIdr:number; defaultPurchasePriceIdr:number };
-type Warehouse = { id:number; warehouseCode:string; name:string };
-type StockBalance = { itemId:number; itemCode:string; itemName:string; warehouseId:number; warehouseName:string; qtyMilli:number; stockValueIdr:number; averageCostIdr:number };
-type StockMovement = { id:number; movementNumber:string; movementDate:string; itemName:string; warehouseName:string; movementType:string; qtyMilli:number; unitCostIdr:number; totalCostIdr:number; notes?:string|null };
-type FixedAsset = { id:number; assetCode:string; assetName:string; acquisitionDate:string; acquisitionCostIdr:number; salvageValueIdr:number; usefulLifeMonths:number; accumulatedDepreciationIdr:number; bookValueIdr:number; status:string };
-type DepreciationEntry = { id:number; assetCode:string; assetName:string; period:string; depreciationDate:string; amountIdr:number; journalEntryId:number };
-type Employee = {
-  id:number; employeeNumber:string; fullName:string; email?:string|null; phone?:string|null;
-  department?:string|null; jobTitle?:string|null; hireDate?:string|null; employmentStatus:string; baseSalaryIdr:number;
-};
-type PayrollRun = { id:number; period:string; runNumber:string; status:string; grossTotalIdr:number; deductionTotalIdr:number; netTotalIdr:number; paidTotalIdr:number; createdAt:string };
-type PayrollPayment = { id:number; paymentNumber:string; period:string; paymentDate:string; amountIdr:number; reference?:string|null };
-const money = (n: number) => new Intl.NumberFormat("id-ID", { style: "currency", currency: "IDR", maximumFractionDigits: 0 }).format(n || 0);
 const today = new Date();
 const monthStart = new Date(today.getFullYear(), today.getMonth(), 1).toISOString().slice(0,10);
 const dateEnd = today.toISOString().slice(0,10);
