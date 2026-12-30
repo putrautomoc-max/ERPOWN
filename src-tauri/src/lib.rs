@@ -203,7 +203,7 @@ fn reverse_journal(app:tauri::AppHandle,entry_id:i64,reason:String)->AppResult<i
     let tx=match c.transaction(){Ok(v)=>v,Err(e)=>return err(e.into())};
     let (company_id,entry_date,status):(i64,String,String)=match tx.query_row("SELECT company_id,entry_date,status FROM journal_entries WHERE id=?1",[entry_id],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?))){Ok(v)=>v,Err(e)=>return err(e.into())};
     if status!="POSTED"{return Err("Hanya jurnal berstatus POSTED yang dapat dibalik.".into())}
-    let linked:i64=match tx.query_row("SELECT (SELECT COUNT(*) FROM sales_invoices WHERE journal_entry_id=?1)+(SELECT COUNT(*) FROM customer_payments WHERE journal_entry_id=?1)+(SELECT COUNT(*) FROM purchase_bills WHERE journal_entry_id=?1)+(SELECT COUNT(*) FROM supplier_payments WHERE journal_entry_id=?1)+(SELECT COUNT(*) FROM fixed_asset_acquisitions WHERE journal_entry_id=?1)+(SELECT COUNT(*) FROM fixed_asset_depreciations WHERE journal_entry_id=?1)",[entry_id],|r|r.get(0)){Ok(v)=>v,Err(e)=>return err(e.into())};
+    let linked:i64=match tx.query_row("SELECT (SELECT COUNT(*) FROM sales_invoices WHERE journal_entry_id=?1)+(SELECT COUNT(*) FROM customer_payments WHERE journal_entry_id=?1)+(SELECT COUNT(*) FROM purchase_bills WHERE journal_entry_id=?1)+(SELECT COUNT(*) FROM supplier_payments WHERE journal_entry_id=?1)+(SELECT COUNT(*) FROM fixed_asset_acquisitions WHERE journal_entry_id=?1)+(SELECT COUNT(*) FROM fixed_asset_depreciations WHERE journal_entry_id=?1)+(SELECT COUNT(*) FROM payroll_runs WHERE journal_entry_id=?1)+(SELECT COUNT(*) FROM payroll_payments WHERE journal_entry_id=?1)",[entry_id],|r|r.get(0)){Ok(v)=>v,Err(e)=>return err(e.into())};
     if linked>0{return Err("Jurnal yang berasal dari dokumen penjualan, pembelian, atau pembayaran harus dibatalkan melalui alur dokumen terkait.".into())}
     let seq:i64=match tx.query_row("SELECT COUNT(*)+1 FROM journal_entries WHERE company_id=?1",[company_id],|r|r.get(0)){Ok(v)=>v,Err(e)=>return err(e.into())};
     let number=format!("RV-{:06}",seq);
@@ -663,7 +663,10 @@ fn post_monthly_depreciation(app:tauri::AppHandle,period:String)->AppResult<i64>
 struct EmployeeRow { id:i64, employeeNumber:String, fullName:String, email:Option<String>, phone:Option<String>, department:Option<String>, jobTitle:Option<String>, hireDate:Option<String>, employmentStatus:String, baseSalaryIdr:i64 }
 #[derive(Serialize)]
 #[serde(rename_all="camelCase")]
-struct PayrollRunRow { id:i64, period:String, runNumber:String, status:String, grossTotalIdr:i64, deductionTotalIdr:i64, netTotalIdr:i64, createdAt:String }
+struct PayrollRunRow { id:i64, period:String, runNumber:String, status:String, grossTotalIdr:i64, deductionTotalIdr:i64, netTotalIdr:i64, paidTotalIdr:i64, createdAt:String }
+#[derive(Serialize)]
+#[serde(rename_all="camelCase")]
+struct PayrollPaymentRow { id:i64, paymentNumber:String, period:String, paymentDate:String, amountIdr:i64, reference:Option<String> }
 #[derive(Deserialize)]
 #[serde(rename_all="camelCase")]
 struct PayrollInput { employee_id:i64, allowance_idr:i64, deduction_idr:i64 }
@@ -687,8 +690,8 @@ fn create_employee(app:tauri::AppHandle,full_name:String,email:Option<String>,ph
 #[tauri::command]
 fn list_payroll_runs(app:tauri::AppHandle)->AppResult<Vec<PayrollRunRow>>{
  let c=match connect(&app){Ok(v)=>v,Err(e)=>return err(e)};
- let mut st=match c.prepare("SELECT id,period,run_number,status,gross_total_idr,deduction_total_idr,net_total_idr,created_at FROM payroll_runs WHERE company_id=1 ORDER BY period DESC"){Ok(v)=>v,Err(e)=>return err(e.into())};
- match st.query_map([],|r|Ok(PayrollRunRow{id:r.get(0)?,period:r.get(1)?,runNumber:r.get(2)?,status:r.get(3)?,grossTotalIdr:r.get(4)?,deductionTotalIdr:r.get(5)?,netTotalIdr:r.get(6)?,createdAt:r.get(7)?})).and_then(|x|x.collect()){Ok(v)=>Ok(v),Err(e)=>err(e.into())}
+ let mut st=match c.prepare("SELECT pr.id,pr.period,pr.run_number,pr.status,pr.gross_total_idr,pr.deduction_total_idr,pr.net_total_idr,COALESCE((SELECT SUM(pp.amount_idr) FROM payroll_payments pp WHERE pp.payroll_run_id=pr.id),0),pr.created_at FROM payroll_runs pr WHERE pr.company_id=1 ORDER BY pr.period DESC"){Ok(v)=>v,Err(e)=>return err(e.into())};
+ match st.query_map([],|r|Ok(PayrollRunRow{id:r.get(0)?,period:r.get(1)?,runNumber:r.get(2)?,status:r.get(3)?,grossTotalIdr:r.get(4)?,deductionTotalIdr:r.get(5)?,netTotalIdr:r.get(6)?,paidTotalIdr:r.get(7)?,createdAt:r.get(8)?})).and_then(|x|x.collect()){Ok(v)=>Ok(v),Err(e)=>err(e.into())}
 }
 #[tauri::command]
 fn post_payroll_run(app:tauri::AppHandle,period:String,lines:Vec<PayrollInput>)->AppResult<i64>{
@@ -735,10 +738,54 @@ fn post_payroll_run(app:tauri::AppHandle,period:String,lines:Vec<PayrollInput>)-
  Ok(run_id)
 }
 
+
+#[tauri::command]
+fn list_payroll_payments(app:tauri::AppHandle)->AppResult<Vec<PayrollPaymentRow>>{
+ let c=match connect(&app){Ok(v)=>v,Err(e)=>return err(e)};
+ let mut st=match c.prepare("SELECT pp.id,printf('PAY-%06d',pp.id),pr.period,pp.payment_date,pp.amount_idr,pp.reference FROM payroll_payments pp JOIN payroll_runs pr ON pr.id=pp.payroll_run_id WHERE pp.company_id=1 ORDER BY pp.payment_date DESC,pp.id DESC LIMIT 500"){Ok(v)=>v,Err(e)=>return err(e.into())};
+ match st.query_map([],|r|Ok(PayrollPaymentRow{id:r.get(0)?,paymentNumber:r.get(1)?,period:r.get(2)?,paymentDate:r.get(3)?,amountIdr:r.get(4)?,reference:r.get(5)?})).and_then(|x|x.collect()){Ok(v)=>Ok(v),Err(e)=>err(e.into())}
+}
+
+#[tauri::command]
+fn make_payroll_payment(app:tauri::AppHandle,payroll_run_id:i64,payment_date:String,amount_idr:i64,payment_account_id:i64,reference:Option<String>)->AppResult<i64>{
+ if NaiveDate::parse_from_str(&payment_date,"%Y-%m-%d").is_err(){return Err("Tanggal pembayaran tidak valid.".into())}
+ if amount_idr<=0{return Err("Nominal pembayaran harus lebih besar dari nol.".into())}
+ let mut c=match connect(&app){Ok(v)=>v,Err(e)=>return err(e)};
+ let tx=match c.transaction(){Ok(v)=>v,Err(e)=>return err(e.into())};
+ let (period,net_total,status):(String,i64,String)=match tx.query_row("SELECT period,net_total_idr,status FROM payroll_runs WHERE id=?1 AND company_id=1",[payroll_run_id],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?))){Ok(v)=>v,Err(e)=>return err(e.into())};
+ let period_start=NaiveDate::parse_from_str(&format!("{}-01",period),"%Y-%m-%d").map_err(|_|"Periode payroll tidak valid.")?;
+ let (ny,nm)=if period_start.month()==12{(period_start.year()+1,1)}else{(period_start.year(),period_start.month()+1)};
+ let period_end=NaiveDate::from_ymd_opt(ny,nm,1).and_then(|d|d.pred_opt()).ok_or("Periode payroll tidak valid.")?.format("%Y-%m-%d").to_string();
+ if payment_date<period_end{return Err("Pembayaran payroll tidak boleh sebelum akhir periode payroll.".into())}
+ if status=="PAID"{return Err("Payroll ini sudah lunas.".into())}
+ let paid:i64=match tx.query_row("SELECT COALESCE(SUM(amount_idr),0) FROM payroll_payments WHERE payroll_run_id=?1",[payroll_run_id],|r|r.get(0)){Ok(v)=>v,Err(e)=>return err(e.into())};
+ let outstanding=net_total.checked_sub(paid).ok_or("Saldo pembayaran payroll tidak valid.")?;
+ if amount_idr>outstanding{return Err(format!("Pembayaran melebihi sisa gaji {}.",outstanding))}
+ let valid:i64=match tx.query_row("SELECT COUNT(*) FROM accounts WHERE id=?1 AND company_id=1 AND is_active=1 AND is_group=0 AND account_type='ASSET' AND code<>'1200'",[payment_account_id],|r|r.get(0)){Ok(v)=>v,Err(e)=>return err(e.into())};
+ if valid!=1{return Err("Pilih akun kas/bank aktif.".into())}
+ let seq:i64=match tx.query_row("SELECT COUNT(*)+1 FROM payroll_payments WHERE company_id=1",[],|r|r.get(0)){Ok(v)=>v,Err(e)=>return err(e.into())};
+ let payment_no=format!("PAY-{:06}",seq);
+ let jseq:i64=match tx.query_row("SELECT COUNT(*)+1 FROM journal_entries WHERE company_id=1",[],|r|r.get(0)){Ok(v)=>v,Err(e)=>return err(e.into())};
+ let journal_no=format!("JV-{:06}",jseq);
+ if let Err(e)=tx.execute("INSERT INTO journal_entries(company_id,entry_number,entry_date,memo,status) VALUES(1,?1,?2,?3,'DRAFT')",params![journal_no,payment_date,format!("Payroll payment {} for {}",payment_no,period)]){return err(e.into())}
+ let journal_id=tx.last_insert_rowid();
+ let payable:i64=match tx.query_row("SELECT id FROM accounts WHERE company_id=1 AND code='2300'",[],|r|r.get(0)){Ok(v)=>v,Err(e)=>return err(e.into())};
+ if let Err(e)=tx.execute("INSERT INTO journal_lines(journal_entry_id,account_id,description,debit_idr,credit_idr) VALUES(?1,?2,?3,?4,0)",params![journal_id,payable,format!("Payroll {}",period),amount_idr]){return err(e.into())}
+ if let Err(e)=tx.execute("INSERT INTO journal_lines(journal_entry_id,account_id,description,debit_idr,credit_idr) VALUES(?1,?2,?3,0,?4)",params![journal_id,payment_account_id,payment_no,amount_idr]){return err(e.into())}
+ if let Err(e)=tx.execute("UPDATE journal_entries SET status='POSTED',posted_at=CURRENT_TIMESTAMP WHERE id=?1",[journal_id]){return err(e.into())}
+ if let Err(e)=tx.execute("INSERT INTO payroll_payments(company_id,payroll_run_id,payment_date,payment_account_id,amount_idr,journal_entry_id) VALUES(1,?1,?2,?3,?4,?5)",params![payroll_run_id,payment_date,payment_account_id,amount_idr,journal_id]){return err(e.into())}
+ let new_paid=paid.checked_add(amount_idr).ok_or("Nominal pembayaran terlalu besar.")?;
+ let new_status=if new_paid==net_total{"PAID"}else{"POSTED"};
+ if let Err(e)=tx.execute("UPDATE payroll_runs SET status=?1 WHERE id=?2",params![new_status,payroll_run_id]){return err(e.into())}
+ if let Err(e)=tx.execute("INSERT INTO audit_events(company_id,event_type,entity_type,entity_id,details_json) VALUES(1,'PAYROLL_PAYMENT_MADE','payroll_run',?1,?2)",params![payroll_run_id,serde_json::json!({"period":period,"amount_idr":amount_idr,"paid_total_idr":new_paid,"status":new_status}).to_string()]){return err(e.into())}
+ if let Err(e)=tx.commit(){return err(e.into())}
+ Ok(journal_id)
+}
+
 pub fn run(){
     tauri::Builder::default()
       .setup(|app| { initialize(app.handle()).map_err(|e| std::io::Error::other(e.to_string()))?; Ok(()) })
-      .invoke_handler(tauri::generate_handler![list_accounts,create_and_post_journal,get_dashboard,get_profit_loss,get_trial_balance,get_balance_sheet,list_journal_entries,get_general_ledger,reverse_journal,list_customers,create_customer,list_sales_invoices,create_sales_invoice,list_customer_payments,receive_customer_payment,list_expenses,create_and_post_expense,list_suppliers,create_supplier,list_purchase_bills,create_purchase_bill,list_supplier_payments,make_supplier_payment,list_items,create_item,list_warehouses,create_warehouse,list_stock_balances,list_stock_movements,post_stock_movement,list_fixed_assets,list_depreciation_entries,create_fixed_asset,post_monthly_depreciation,list_employees,create_employee,list_payroll_runs,post_payroll_run])
+      .invoke_handler(tauri::generate_handler![list_accounts,create_and_post_journal,get_dashboard,get_profit_loss,get_trial_balance,get_balance_sheet,list_journal_entries,get_general_ledger,reverse_journal,list_customers,create_customer,list_sales_invoices,create_sales_invoice,list_customer_payments,receive_customer_payment,list_expenses,create_and_post_expense,list_suppliers,create_supplier,list_purchase_bills,create_purchase_bill,list_supplier_payments,make_supplier_payment,list_items,create_item,list_warehouses,create_warehouse,list_stock_balances,list_stock_movements,post_stock_movement,list_fixed_assets,list_depreciation_entries,create_fixed_asset,post_monthly_depreciation,list_employees,create_employee,list_payroll_runs,post_payroll_run,list_payroll_payments,make_payroll_payment])
       .run(tauri::generate_context!())
       .expect("error while running ERPOWN");
 }
