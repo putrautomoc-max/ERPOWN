@@ -1,0 +1,10 @@
+pub const MIGRATION_001: &str = include_str!("../migrations/001_initial.sql");
+pub const MIGRATION_002: &str = include_str!("../migrations/002_seed_and_integrity.sql");
+pub const MIGRATION_003: &str = include_str!("../migrations/003_business_modules.sql");
+pub const MIGRATION_004: &str = include_str!("../migrations/004_customer_payments.sql");
+pub const MIGRATION_005: &str = include_str!("../migrations/005_supplier_payments.sql");
+pub const MIGRATION_006: &str = include_str!("../migrations/006_inventory.sql");
+pub const MIGRATION_007: &str = include_str!("../migrations/007_fixed_asset_depreciation.sql");
+pub const MIGRATION_008: &str = include_str!("../migrations/008_fixed_asset_acquisitions.sql");
+pub const MIGRATION_009: &str = include_str!("../migrations/009_payroll.sql");
+pub const MIGRATION_010: &str = include_str!("../migrations/010_payroll_payment_details.sql");
