@@ -716,7 +716,10 @@ fn post_payroll_run(app:tauri::AppHandle,period:String,lines:Vec<PayrollInput>)-
  let withholding:i64=match tx.query_row("SELECT id FROM accounts WHERE company_id=1 AND code='2400'",[],|r|r.get(0)){Ok(v)=>v,Err(e)=>return err(e.into())};
  let seq:i64=match tx.query_row("SELECT COUNT(*)+1 FROM journal_entries WHERE company_id=1",[],|r|r.get(0)){Ok(v)=>v,Err(e)=>return err(e.into())};
  let no=format!("JV-{seq:06}");
- let entry_date=format!("{period}-{}", if NaiveDate::parse_from_str(&format!("{period}-01"),"%Y-%m-%d").unwrap().with_day(1).unwrap().month()==12 {"31"} else {"28"});
+ let first=NaiveDate::parse_from_str(&format!("{period}-01"),"%Y-%m-%d").unwrap();
+ let (next_year,next_month)=if first.month()==12 {(first.year()+1,1)} else {(first.year(),first.month()+1)};
+ let last_day=match NaiveDate::from_ymd_opt(next_year,next_month,1).and_then(|d|d.pred_opt()){Some(d)=>d,None=>return Err("Periode payroll tidak valid.".into())};
+ let entry_date=last_day.format("%Y-%m-%d").to_string();
  if let Err(e)=tx.execute("INSERT INTO journal_entries(company_id,entry_number,entry_date,memo,status) VALUES(1,?1,?2,?3,'DRAFT')",params![no,entry_date,format!("Payroll accrual {period}")]){return err(e.into())}
  let jid=tx.last_insert_rowid();
  if let Err(e)=tx.execute("INSERT INTO journal_lines(journal_entry_id,account_id,description,debit_idr,credit_idr) VALUES(?1,?2,'Payroll expense',?3,0)",params![jid,expense,gross]){return err(e.into())}
