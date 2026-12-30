@@ -20,7 +20,10 @@ type StockBalance = { itemId:number; itemCode:string; itemName:string; warehouse
 type StockMovement = { id:number; movementNumber:string; movementDate:string; itemName:string; warehouseName:string; movementType:string; qtyMilli:number; unitCostIdr:number; totalCostIdr:number; notes?:string|null };
 type FixedAsset = { id:number; assetCode:string; assetName:string; acquisitionDate:string; acquisitionCostIdr:number; salvageValueIdr:number; usefulLifeMonths:number; accumulatedDepreciationIdr:number; bookValueIdr:number; status:string };
 type DepreciationEntry = { id:number; assetCode:string; assetName:string; period:string; depreciationDate:string; amountIdr:number; journalEntryId:number };
-type Employee = { id:number; employeeNumber:string; fullName:string; email?:string|null; phone?:string|null; department?:string|null; jobTitle?:string|null; hireDate?:string|null; employmentStatus:string; baseSalaryIdr:number };
+type Employee = {
+  id:number; employeeNumber:string; fullName:string; email?:string|null; phone?:string|null;
+  department?:string|null; jobTitle?:string|null; hireDate?:string|null; employmentStatus:string; baseSalaryIdr:number;
+};
 type PayrollRun = { id:number; period:string; runNumber:string; status:string; grossTotalIdr:number; deductionTotalIdr:number; netTotalIdr:number; createdAt:string };
 const money = (n: number) => new Intl.NumberFormat("id-ID", { style: "currency", currency: "IDR", maximumFractionDigits: 0 }).format(n || 0);
 const today = new Date();
