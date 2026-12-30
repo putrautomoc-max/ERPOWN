@@ -536,6 +536,8 @@ fn post_stock_movement(app:tauri::AppHandle,movement_date:String,item_id:i64,war
     if item_ok!=1||wh_ok!=1{return Err("Item stok atau gudang tidak valid.".into())}
     let (item_code,item_name):(String,String)=match tx.query_row("SELECT item_code,name FROM items WHERE id=?1",[item_id],|r|Ok((r.get(0)?,r.get(1)?))){Ok(v)=>v,Err(e)=>return err(e.into())};
     let qty_before:i64=match tx.query_row("SELECT COALESCE(SUM(qty_milli),0) FROM stock_ledger WHERE company_id=1 AND item_id=?1 AND warehouse_id=?2",params![item_id,warehouse_id],|r|r.get(0)){Ok(v)=>v,Err(e)=>return err(e.into())};
+    let latest_date:Option<String>=match tx.query_row("SELECT MAX(posting_date) FROM stock_ledger WHERE company_id=1 AND item_id=?1",[item_id],|r|r.get(0)){Ok(v)=>v,Err(e)=>return err(e.into())};
+    if let Some(last)=latest_date{if movement_date<last{return Err(format!("Tanggal harus sama atau setelah pergerakan stok terakhir ({}).",last))}}
     let total_qty:i64=match tx.query_row("SELECT COALESCE(SUM(qty_milli),0) FROM stock_ledger WHERE company_id=1 AND item_id=?1", [item_id],|r|r.get(0)){Ok(v)=>v,Err(e)=>return err(e.into())};
     let total_value:i64=match tx.query_row("SELECT COALESCE(SUM((qty_milli*unit_cost_idr+CASE WHEN qty_milli>=0 THEN 500 ELSE -500 END)/1000),0) FROM stock_ledger WHERE company_id=1 AND item_id=?1",[item_id],|r|r.get(0)){Ok(v)=>v,Err(e)=>return err(e.into())};
     let (unit_cost,total_cost):(i64,i64)=if movement_type=="RECEIPT" {
@@ -621,6 +623,8 @@ mod tests {
         assert_eq!(currency, "IDR");
         let purchasing_tables: i64 = c.query_row("SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name IN ('suppliers','purchase_bills','supplier_payments')", [], |r| r.get(0)).unwrap();
         assert_eq!(purchasing_tables, 3);
+        let inventory_tables:i64=c.query_row("SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name IN ('items','warehouses','stock_ledger','stock_movements')",[],|r|r.get(0)).unwrap();
+        assert_eq!(inventory_tables,4);
     }
 
     #[test]
