@@ -14,6 +14,10 @@ type ExpenseRow = { id:number; expenseNumber:string; expenseDate:string; descrip
 type Supplier = { id:number; supplierCode:string; name:string; email?:string|null; phone?:string|null };
 type PurchaseBill = { id:number; billNumber:string; supplierName:string; billDate:string; dueDate?:string|null; description:string; totalIdr:number; paidIdr:number; status:string };
 type SupplierPayment = { id:number; paymentNumber:string; billNumber:string; supplierName:string; paymentDate:string; amountIdr:number; reference?:string|null };
+type InventoryItem = { id:number; itemCode:string; name:string; itemType:string; stockUom:string; defaultSalesPriceIdr:number; defaultPurchasePriceIdr:number };
+type Warehouse = { id:number; warehouseCode:string; name:string };
+type StockBalance = { itemId:number; itemCode:string; itemName:string; warehouseId:number; warehouseName:string; qtyMilli:number; stockValueIdr:number; averageCostIdr:number };
+type StockMovement = { id:number; movementNumber:string; movementDate:string; itemName:string; warehouseName:string; movementType:string; qtyMilli:number; unitCostIdr:number; totalCostIdr:number; notes?:string|null };
 const money = (n: number) => new Intl.NumberFormat("id-ID", { style: "currency", currency: "IDR", maximumFractionDigits: 0 }).format(n || 0);
 const today = new Date();
 const monthStart = new Date(today.getFullYear(), today.getMonth(), 1).toISOString().slice(0,10);
@@ -82,6 +86,23 @@ export default function App() {
   const [supplierPaymentAmount, setSupplierPaymentAmount] = useState("");
   const [supplierPaymentAccount, setSupplierPaymentAccount] = useState("");
   const [supplierPaymentReference, setSupplierPaymentReference] = useState("");
+  const [items, setItems] = useState<InventoryItem[]>([]);
+  const [warehouses, setWarehouses] = useState<Warehouse[]>([]);
+  const [stockBalances, setStockBalances] = useState<StockBalance[]>([]);
+  const [stockMovements, setStockMovements] = useState<StockMovement[]>([]);
+  const [newItemCode, setNewItemCode] = useState("");
+  const [newItemName, setNewItemName] = useState("");
+  const [newItemUom, setNewItemUom] = useState("Unit");
+  const [newWarehouseCode, setNewWarehouseCode] = useState("");
+  const [newWarehouseName, setNewWarehouseName] = useState("");
+  const [stockItem, setStockItem] = useState("");
+  const [stockWarehouse, setStockWarehouse] = useState("");
+  const [stockType, setStockType] = useState("RECEIPT");
+  const [stockDate, setStockDate] = useState(dateEnd);
+  const [stockQty, setStockQty] = useState("1");
+  const [stockUnitCost, setStockUnitCost] = useState("0");
+  const [stockCounterpart, setStockCounterpart] = useState("");
+  const [stockNotes, setStockNotes] = useState("");
 
   const refresh = async () => {
     setLoading(true); setMessage("");
@@ -102,6 +123,18 @@ export default function App() {
       if (page === "Balance Sheet") setReport(await invoke<ReportRow[]>("get_balance_sheet", { endDate: end }));
       if (page === "Accounting") setJournals(await invoke<JournalEntry[]>("list_journal_entries", { startDate: start, endDate: end }));
       if (page === "Expenses") setExpenses(await invoke<ExpenseRow[]>("list_expenses", { startDate: start, endDate: end }));
+      if (page === "Inventory") {
+        const [its,whs,balances,moves] = await Promise.all([
+          invoke<InventoryItem[]>("list_items"),
+          invoke<Warehouse[]>("list_warehouses"),
+          invoke<StockBalance[]>("list_stock_balances"),
+          invoke<StockMovement[]>("list_stock_movements", { startDate:start, endDate:end })
+        ]);
+        setItems(its); setWarehouses(whs); setStockBalances(balances); setStockMovements(moves);
+        if (!stockItem && its.some(x=>x.itemType==="STOCK")) setStockItem(String(its.find(x=>x.itemType==="STOCK")!.id));
+        if (!stockWarehouse && whs.length) setStockWarehouse(String(whs[0].id));
+        if (!stockCounterpart && a.length) setStockCounterpart(String(a.find(x=>stockType==="RECEIPT" ? x.code==="1100" : x.code==="5100")?.id ?? a[0].id));
+      }
       if (page === "Purchasing") {
         const [ss,bills,pays] = await Promise.all([
           invoke<Supplier[]>("list_suppliers"),
@@ -244,6 +277,29 @@ export default function App() {
     } catch (error) { setMessage(String(error)); }
   };
 
+
+  const saveItem = async (e:React.FormEvent) => {
+    e.preventDefault();
+    try {
+      await invoke("create_item",{itemCode:newItemCode,name:newItemName,itemType:"STOCK",stockUom:newItemUom,defaultSalesPriceIdr:0,defaultPurchasePriceIdr:0});
+      setNewItemCode("");setNewItemName("");setMessage("Inventory item created.");await refresh();
+    } catch(error){setMessage(String(error));}
+  };
+  const saveWarehouse = async (e:React.FormEvent) => {
+    e.preventDefault();
+    try {
+      await invoke("create_warehouse",{warehouseCode:newWarehouseCode,name:newWarehouseName});
+      setNewWarehouseCode("");setNewWarehouseName("");setMessage("Warehouse created.");await refresh();
+    } catch(error){setMessage(String(error));}
+  };
+  const postStockMovement = async (e:React.FormEvent) => {
+    e.preventDefault();
+    try {
+      await invoke("post_stock_movement",{movementDate:stockDate,itemId:Number(stockItem),warehouseId:Number(stockWarehouse),movementType:stockType,qtyMilli:Math.round(Number(stockQty)*1000),unitCostIdr:stockType==="RECEIPT"?Number(stockUnitCost):0,counterpartAccountId:Number(stockCounterpart),notes:stockNotes||null});
+      setStockQty("1");setStockUnitCost("0");setStockNotes("");setMessage("Stock movement and accounting journal posted.");await refresh();
+    } catch(error){setMessage(String(error));}
+  };
+
   const reverseJournal = async (entry: JournalEntry) => {
     const reason = window.prompt(`Reason for reversing ${entry.entryNumber}:`);
     if (!reason?.trim()) return;
@@ -320,10 +376,46 @@ export default function App() {
           <section className="panel table-panel"><div className="panel-head"><div><h2>Supplier payments</h2><p>Payments made in the selected period.</p></div><span className="pill">{supplierPayments.length} payments</span></div><div className="table-wrap"><table><thead><tr><th>PAYMENT</th><th>BILL</th><th>SUPPLIER</th><th>DATE</th><th>REFERENCE</th><th className="right">AMOUNT</th></tr></thead><tbody>{supplierPayments.map(p=><tr key={p.id}><td className="mono">{p.paymentNumber}</td><td>{p.billNumber}</td><td>{p.supplierName}</td><td>{p.paymentDate}</td><td>{p.reference||"—"}</td><td className="right mono">{money(p.amountIdr)}</td></tr>)}</tbody></table>{!supplierPayments.length && <div className="empty">No supplier payments in this period.</div>}</div></section>
         </>}
 
+
+        {page === "Inventory" && <>
+          <div className="dashboard-grid">
+            <section className="panel">
+              <div className="panel-head"><div><h2>Item master</h2><p>Stock-tracked inventory items</p></div><span className="pill">{items.length} items</span></div>
+              <form className="customer-form" onSubmit={saveItem}>
+                <div className="form-grid"><label>ITEM CODE<input value={newItemCode} onChange={e=>setNewItemCode(e.target.value)} placeholder="SKU-001" required/></label><label>UNIT<input value={newItemUom} onChange={e=>setNewItemUom(e.target.value)} required/></label></div>
+                <label>ITEM NAME<input value={newItemName} onChange={e=>setNewItemName(e.target.value)} placeholder="Item name" required/></label>
+                <button className="btn primary" type="submit"><Plus size={15}/> Add stock item</button>
+              </form>
+              <div className="table-wrap"><table><thead><tr><th>CODE</th><th>ITEM</th><th>UNIT</th></tr></thead><tbody>{items.map(x=><tr key={x.id}><td className="mono">{x.itemCode}</td><td>{x.name}</td><td>{x.stockUom}</td></tr>)}</tbody></table>{!items.length && <div className="empty">Create a stock item to begin.</div>}</div>
+            </section>
+            <section className="panel">
+              <div className="panel-head"><div><h2>Warehouses</h2><p>Storage locations</p></div><span className="pill">{warehouses.length} warehouses</span></div>
+              <form className="customer-form" onSubmit={saveWarehouse}>
+                <div className="form-grid"><label>WAREHOUSE CODE<input value={newWarehouseCode} onChange={e=>setNewWarehouseCode(e.target.value)} placeholder="MAIN" required/></label><label>WAREHOUSE NAME<input value={newWarehouseName} onChange={e=>setNewWarehouseName(e.target.value)} placeholder="Main warehouse" required/></label></div>
+                <button className="btn primary" type="submit"><Plus size={15}/> Add warehouse</button>
+              </form>
+              <div className="table-wrap"><table><thead><tr><th>CODE</th><th>WAREHOUSE</th></tr></thead><tbody>{warehouses.map(x=><tr key={x.id}><td className="mono">{x.warehouseCode}</td><td>{x.name}</td></tr>)}</tbody></table>{!warehouses.length && <div className="empty">Create a warehouse to begin.</div>}</div>
+            </section>
+          </div>
+          <section className="panel">
+            <div className="panel-head"><div><h2>Stock movement</h2><p>Receipts and issues post inventory value to the general ledger.</p></div><Package size={18}/></div>
+            <form className="customer-form" onSubmit={postStockMovement}>
+              <div className="form-grid"><label>MOVEMENT TYPE<select value={stockType} onChange={e=>{setStockType(e.target.value);const a2=accounts.find(a=>e.target.value==="RECEIPT"?a.code==="1100":a.code==="5100");if(a2)setStockCounterpart(String(a2.id));}}><option value="RECEIPT">Stock receipt</option><option value="ISSUE">Stock issue</option></select></label><label>DATE<input type="date" value={stockDate} onChange={e=>setStockDate(e.target.value)} required/></label></div>
+              <div className="form-grid"><label>ITEM<select value={stockItem} onChange={e=>setStockItem(e.target.value)} required>{items.filter(x=>x.itemType==="STOCK").map(x=><option key={x.id} value={x.id}>{x.itemCode} — {x.name}</option>)}</select></label><label>WAREHOUSE<select value={stockWarehouse} onChange={e=>setStockWarehouse(e.target.value)} required>{warehouses.map(x=><option key={x.id} value={x.id}>{x.warehouseCode} — {x.name}</option>)}</select></label></div>
+              <div className="form-grid"><label>QUANTITY<input type="number" min="0.001" step="0.001" value={stockQty} onChange={e=>setStockQty(e.target.value)} required/></label>{stockType==="RECEIPT" && <label>UNIT COST (IDR)<input type="number" min="0" step="1" value={stockUnitCost} onChange={e=>setStockUnitCost(e.target.value)} required/></label>}</div>
+              <label>{stockType==="RECEIPT"?"CREDIT / SOURCE ACCOUNT":"DEBIT / EXPENSE ACCOUNT"}<select value={stockCounterpart} onChange={e=>setStockCounterpart(e.target.value)} required>{accounts.filter(a=>stockType==="RECEIPT"?(a.account_type==="ASSET"||a.account_type==="LIABILITY")&&a.code!=="1300":a.account_type==="EXPENSE").map(a=><option key={a.id} value={a.id}>{a.code} — {a.name}</option>)}</select></label>
+              <label>NOTES<input value={stockNotes} onChange={e=>setStockNotes(e.target.value)} placeholder="Optional reference"/></label>
+              <p className="muted">{stockType==="RECEIPT"?"Debit Inventory · Credit source account.": "Issue cost is calculated automatically using weighted-average valuation. Debit expense · Credit Inventory."}</p>
+              <button className="btn primary" type="submit" disabled={!items.some(x=>x.itemType==="STOCK")||!warehouses.length}>Post stock movement</button>
+            </form>
+          </section>
+          <section className="panel table-panel"><div className="panel-head"><div><h2>Stock on hand</h2><p>Quantity and carrying value by item and warehouse.</p></div><span className="pill">{stockBalances.length} balances</span></div><div className="table-wrap"><table><thead><tr><th>ITEM</th><th>WAREHOUSE</th><th className="right">QTY</th><th className="right">AVG COST</th><th className="right">STOCK VALUE</th></tr></thead><tbody>{stockBalances.map(x=><tr key={x.itemId+"-"+x.warehouseId}><td><b>{x.itemCode}</b><br/>{x.itemName}</td><td>{x.warehouseName}</td><td className="right mono">{(x.qtyMilli/1000).toLocaleString("id-ID",{maximumFractionDigits:3})}</td><td className="right mono">{money(x.averageCostIdr)}</td><td className="right mono">{money(x.stockValueIdr)}</td></tr>)}</tbody></table>{!stockBalances.length && <div className="empty">No stock on hand yet.</div>}</div></section>
+          <section className="panel table-panel"><div className="panel-head"><div><h2>Movement register</h2><p>Latest receipts and issues in the selected date range.</p></div><span className="pill">{stockMovements.length} movements</span></div><div className="table-wrap"><table><thead><tr><th>NUMBER</th><th>DATE</th><th>ITEM</th><th>WAREHOUSE</th><th>TYPE</th><th className="right">QTY</th><th className="right">VALUE</th></tr></thead><tbody>{stockMovements.map(x=><tr key={x.id}><td className="mono">{x.movementNumber}</td><td>{x.movementDate}</td><td>{x.itemName}</td><td>{x.warehouseName}</td><td><span className="type-pill">{x.movementType}</span></td><td className="right mono">{(x.qtyMilli/1000).toLocaleString("id-ID",{maximumFractionDigits:3})}</td><td className="right mono">{money(x.totalCostIdr)}</td></tr>)}</tbody></table>{!stockMovements.length && <div className="empty">No stock movements in this period.</div>}</div></section>
+        </>}
         {page === "Expenses" && <section className="panel table-panel"><div className="panel-head"><div><h2>Expense register</h2><p>Expenses posted directly to cash/bank and the general ledger.</p></div><span className="pill">{expenses.length} expenses</span></div><div className="table-wrap"><table><thead><tr><th>EXPENSE NO.</th><th>DATE</th><th>DESCRIPTION</th><th>EXPENSE ACCOUNT</th><th className="right">AMOUNT</th><th>STATUS</th></tr></thead><tbody>{expenses.map(x=><tr key={x.id}><td className="mono">{x.expenseNumber}</td><td>{x.expenseDate}</td><td>{x.description}</td><td>{x.accountName}</td><td className="right mono">{money(x.amountIdr)}</td><td><span className="type-pill">{x.status}</span></td></tr>)}</tbody></table>{!expenses.length && <div className="empty">No expenses in this period. Create an expense to record it.</div>}</div></section>}
 
         {page === "Accounting" && <section className="panel table-panel"><div className="panel-head"><div><h2>Accounting workspace</h2><p>Maintain a balanced, auditable general ledger.</p></div><button className="btn primary" onClick={() => setShowJournal(true)}><Plus size={16}/> Create journal</button></div><div className="accounting-cards"><button onClick={() => setPage("Trial Balance")}><BookOpen/>Trial Balance</button><button onClick={() => setPage("Profit & Loss")}><FileChartColumn/>Profit & Loss</button><button onClick={() => setPage("Balance Sheet")}><ChartNoAxesCombined/>Balance Sheet</button></div><p className="muted">Only posted journal entries affect financial statements. Posted entries are immutable and must be reversed to correct them.</p><div className="panel-head journal-register-head"><div><h2>Journal register</h2><p>Latest entries in the selected date range (maximum 500).</p></div><span className="pill">{journals.length} entries</span></div><div className="table-wrap"><table><thead><tr><th>DATE</th><th>ENTRY NO.</th><th>DESCRIPTION</th><th>STATUS</th><th className="right">AMOUNT</th><th>ACTION</th></tr></thead><tbody>{journals.map(j=><tr key={j.id}><td>{j.entryDate}</td><td className="mono">{j.entryNumber}</td><td>{j.memo}</td><td><span className="type-pill">{j.status}</span></td><td className="right mono">{money(j.amount)}</td><td>{j.status === "POSTED" ? <button className="btn secondary small" onClick={() => void reverseJournal(j)}>Reverse</button> : "—"}</td></tr>)}</tbody></table>{!journals.length && <div className="empty">No journal entries in this period.</div>}</div></section>}
-        {!["Dashboard","Accounting","Profit & Loss","Trial Balance","Balance Sheet","Sales","Purchasing","Expenses"].includes(page) && <section className="panel coming-soon"><div className="coming-icon"><Boxes size={26}/></div><h2>{page} module</h2><p>This module is scheduled for a later development milestone. Accounting reports are available now.</p></section>}
+        {!["Dashboard","Accounting","Profit & Loss","Trial Balance","Balance Sheet","Sales","Purchasing","Inventory","Expenses"].includes(page) && <section className="panel coming-soon"><div className="coming-icon"><Boxes size={26}/></div><h2>{page} module</h2><p>This module is scheduled for a later development milestone. Accounting reports are available now.</p></section>}
         <footer>ERPOWN <span>·</span> Local-first business management <span>·</span> All amounts in IDR</footer>
       </section>
     </main>
