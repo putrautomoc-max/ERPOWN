@@ -1,6 +1,6 @@
 use chrono::{Datelike, NaiveDate};
 use rusqlite::{params, Connection, Transaction};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use std::{fs, path::PathBuf};
 use tauri::Manager;
 
@@ -11,7 +11,8 @@ const MIGRATION_004: &str = include_str!("../migrations/004_customer_payments.sq
 const MIGRATION_005: &str = include_str!("../migrations/005_supplier_payments.sql");
 const MIGRATION_006: &str = include_str!("../migrations/006_inventory.sql");
 const MIGRATION_007: &str = include_str!("../migrations/007_fixed_asset_depreciation.sql");
-const MIGRATION_008: &str = include_str!("../migrations/008_fixed_asset_acquisitions.sql");\nconst MIGRATION_009: &str = include_str!("../migrations/009_payroll.sql");
+const MIGRATION_008: &str = include_str!("../migrations/008_fixed_asset_acquisitions.sql");
+const MIGRATION_009: &str = include_str!("../migrations/009_payroll.sql");
 
 #[derive(Debug, thiserror::Error)]
 enum AppError {
@@ -47,7 +48,8 @@ fn initialize(app: &tauri::AppHandle) -> Result<(), AppError> {
     conn.execute_batch(MIGRATION_005)?;
     conn.execute_batch(MIGRATION_006)?;
     conn.execute_batch(MIGRATION_007)?;
-    conn.execute_batch(MIGRATION_008)?;\n    conn.execute_batch(MIGRATION_009)?;
+    conn.execute_batch(MIGRATION_008)?;
+    conn.execute_batch(MIGRATION_009)?;
     conn.execute("INSERT OR IGNORE INTO companies(id,name,legal_name,base_currency) VALUES(1,'My Company','My Company','IDR')", [])?;
     let count: i64 = conn.query_row("SELECT COUNT(*) FROM accounts WHERE company_id=1", [], |r| r.get(0))?;
     if count == 0 {
@@ -68,7 +70,9 @@ fn seed_accounts(tx: &Transaction<'_>) -> rusqlite::Result<()> {
         ("1600","Accumulated Depreciation","ASSET","CREDIT"),
         ("2000","LIABILITIES","LIABILITY","CREDIT"),
         ("2100","Accounts Payable","LIABILITY","CREDIT"),
-        ("2200","Tax Payable","LIABILITY","CREDIT"),\n        ("2300","Payroll Payable","LIABILITY","CREDIT"),\n        ("2400","Payroll Deductions Payable","LIABILITY","CREDIT"),
+        ("2200","Tax Payable","LIABILITY","CREDIT"),
+        ("2300","Payroll Payable","LIABILITY","CREDIT"),
+        ("2400","Payroll Deductions Payable","LIABILITY","CREDIT"),
         ("3000","EQUITY","EQUITY","CREDIT"),
         ("3100","Owner's Capital","EQUITY","CREDIT"),
         ("3200","Retained Earnings","EQUITY","CREDIT"),
@@ -749,7 +753,8 @@ mod tests {
         c.execute_batch(MIGRATION_005).unwrap();
         c.execute_batch(MIGRATION_006).unwrap();
         c.execute_batch(MIGRATION_007).unwrap();
-        c.execute_batch(MIGRATION_008).unwrap();\n        c.execute_batch(MIGRATION_009).unwrap();
+        c.execute_batch(MIGRATION_008).unwrap();
+        c.execute_batch(MIGRATION_009).unwrap();
         c.execute("INSERT INTO companies(id,name,legal_name,base_currency) VALUES(1,'Test Co','Test Co','IDR')", []).unwrap();
         let tx = c.transaction().unwrap();
         seed_accounts(&tx).unwrap();
