@@ -1,0 +1,49 @@
+name: ERPOWN CI
+on:
+  pull_request:
+  push:
+    branches:
+      - rusterp-foundation
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+permissions:
+  contents: read
+jobs:
+  frontend:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Download source archive
+        run: |
+          curl -L https://github.com/putrautomoc-max/ERPOWN/archive/${{ github.sha }}.zip -o source.zip
+          unzip -q source.zip
+          cp -R ERPOWN-${{ github.sha }}/. .
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: npm install
+      - run: npm run build
+  rust-windows:
+    runs-on: windows-latest
+    steps:
+      - name: Download source archive
+        shell: pwsh
+        run: |
+          Invoke-WebRequest -Uri "https://github.com/putrautomoc-max/ERPOWN/archive/refs/heads/rusterp-foundation.zip" -OutFile source.zip
+          Expand-Archive source.zip -DestinationPath source
+          Copy-Item "source/ERPOWN-rusterp-foundation/*" -Destination "." -Recurse -Force
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: npm install
+      - run: cargo test --manifest-path src-tauri/Cargo.toml
+      - run: npm run tauri build
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ERPOWN-Windows-Installers-${{ github.sha }}
+          path: |
+            src-tauri/target/release/bundle/nsis/*.exe
+            src-tauri/target/release/bundle/msi/*.msi
+          if-no-files-found: error
+          retention-days: 14
