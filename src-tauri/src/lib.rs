@@ -13,6 +13,7 @@ const MIGRATION_006: &str = include_str!("../migrations/006_inventory.sql");
 const MIGRATION_007: &str = include_str!("../migrations/007_fixed_asset_depreciation.sql");
 const MIGRATION_008: &str = include_str!("../migrations/008_fixed_asset_acquisitions.sql");
 const MIGRATION_009: &str = include_str!("../migrations/009_payroll.sql");
+const MIGRATION_010: &str = include_str!("../migrations/010_payroll_payment_details.sql");
 
 #[derive(Debug, thiserror::Error)]
 enum AppError {
@@ -50,6 +51,7 @@ fn initialize(app: &tauri::AppHandle) -> Result<(), AppError> {
     conn.execute_batch(MIGRATION_007)?;
     conn.execute_batch(MIGRATION_008)?;
     conn.execute_batch(MIGRATION_009)?;
+    conn.execute_batch(MIGRATION_010)?;
     conn.execute("INSERT OR IGNORE INTO companies(id,name,legal_name,base_currency) VALUES(1,'My Company','My Company','IDR')", [])?;
     let count: i64 = conn.query_row("SELECT COUNT(*) FROM accounts WHERE company_id=1", [], |r| r.get(0))?;
     if count == 0 {
@@ -742,7 +744,7 @@ fn post_payroll_run(app:tauri::AppHandle,period:String,lines:Vec<PayrollInput>)-
 #[tauri::command]
 fn list_payroll_payments(app:tauri::AppHandle)->AppResult<Vec<PayrollPaymentRow>>{
  let c=match connect(&app){Ok(v)=>v,Err(e)=>return err(e)};
- let mut st=match c.prepare("SELECT pp.id,printf('PAY-%06d',pp.id),pr.period,pp.payment_date,pp.amount_idr,pp.reference FROM payroll_payments pp JOIN payroll_runs pr ON pr.id=pp.payroll_run_id WHERE pp.company_id=1 ORDER BY pp.payment_date DESC,pp.id DESC LIMIT 500"){Ok(v)=>v,Err(e)=>return err(e.into())};
+ let mut st=match c.prepare("SELECT pp.id,printf('PAY-%06d',pp.id),pr.period,pp.payment_date,pp.amount_idr,pd.reference FROM payroll_payments pp JOIN payroll_runs pr ON pr.id=pp.payroll_run_id LEFT JOIN payroll_payment_details pd ON pd.payment_id=pp.id WHERE pp.company_id=1 ORDER BY pp.payment_date DESC,pp.id DESC LIMIT 500"){Ok(v)=>v,Err(e)=>return err(e.into())};
  match st.query_map([],|r|Ok(PayrollPaymentRow{id:r.get(0)?,paymentNumber:r.get(1)?,period:r.get(2)?,paymentDate:r.get(3)?,amountIdr:r.get(4)?,reference:r.get(5)?})).and_then(|x|x.collect()){Ok(v)=>Ok(v),Err(e)=>err(e.into())}
 }
 
@@ -774,6 +776,8 @@ fn make_payroll_payment(app:tauri::AppHandle,payroll_run_id:i64,payment_date:Str
  if let Err(e)=tx.execute("INSERT INTO journal_lines(journal_entry_id,account_id,description,debit_idr,credit_idr) VALUES(?1,?2,?3,0,?4)",params![journal_id,payment_account_id,payment_no,amount_idr]){return err(e.into())}
  if let Err(e)=tx.execute("UPDATE journal_entries SET status='POSTED',posted_at=CURRENT_TIMESTAMP WHERE id=?1",[journal_id]){return err(e.into())}
  if let Err(e)=tx.execute("INSERT INTO payroll_payments(company_id,payroll_run_id,payment_date,payment_account_id,amount_idr,journal_entry_id) VALUES(1,?1,?2,?3,?4,?5)",params![payroll_run_id,payment_date,payment_account_id,amount_idr,journal_id]){return err(e.into())}
+ let payment_id=tx.last_insert_rowid();
+ if let Err(e)=tx.execute("INSERT INTO payroll_payment_details(payment_id,reference) VALUES(?1,?2)",params![payment_id,reference]){return err(e.into())}
  let new_paid=paid.checked_add(amount_idr).ok_or("Nominal pembayaran terlalu besar.")?;
  let new_status=if new_paid==net_total{"PAID"}else{"POSTED"};
  if let Err(e)=tx.execute("UPDATE payroll_runs SET status=?1 WHERE id=?2",params![new_status,payroll_run_id]){return err(e.into())}
@@ -805,6 +809,7 @@ mod tests {
         c.execute_batch(MIGRATION_007).unwrap();
         c.execute_batch(MIGRATION_008).unwrap();
         c.execute_batch(MIGRATION_009).unwrap();
+        c.execute_batch(MIGRATION_010).unwrap();
         c.execute("INSERT INTO companies(id,name,legal_name,base_currency) VALUES(1,'Test Co','Test Co','IDR')", []).unwrap();
         let tx = c.transaction().unwrap();
         seed_accounts(&tx).unwrap();
