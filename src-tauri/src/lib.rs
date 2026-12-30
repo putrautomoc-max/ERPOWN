@@ -577,7 +577,6 @@ fn post_stock_movement(app:tauri::AppHandle,movement_date:String,item_id:i64,war
     Ok(mid)
 }
 
-pub 
 #[derive(Serialize)]
 #[serde(rename_all="camelCase")]
 struct FixedAssetRow { id:i64, asset_code:String, asset_name:String, acquisition_date:String, acquisition_cost_idr:i64, salvage_value_idr:i64, useful_life_months:i64, accumulated_depreciation_idr:i64, book_value_idr:i64, status:String }
@@ -718,7 +717,7 @@ mod tests {
         c.execute_batch(MIGRATION_003).unwrap();
         c.execute_batch(MIGRATION_004).unwrap();
         let count: i64 = c.query_row("SELECT COUNT(*) FROM accounts WHERE company_id=1", [], |r| r.get(0)).unwrap();
-        assert_eq!(count, 21);
+        assert_eq!(count, 22);
         let currency: String = c.query_row("SELECT base_currency FROM companies WHERE id=1", [], |r| r.get(0)).unwrap();
         assert_eq!(currency, "IDR");
         let purchasing_tables: i64 = c.query_row("SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name IN ('suppliers','purchase_bills','supplier_payments')", [], |r| r.get(0)).unwrap();
