@@ -1,0 +1,23 @@
+export type Summary = { revenue: number; expenses: number; net_profit: number; margin: number; months: { month: string; revenue: number; expenses: number }[] };
+export type Account = { id: number; code: string; name: string; account_type: string; normal_balance: string };
+export type ReportRow = { code: string; name: string; amount: number };
+export type JournalEntry = { id:number; entryNumber:string; entryDate:string; memo:string; amount:number; status:string };
+export type Customer = { id:number; customerCode:string; name:string; email?:string|null; phone?:string|null; address?:string|null };
+export type SalesInvoice = { id:number; invoiceNumber:string; customerName:string; invoiceDate:string; dueDate?:string|null; totalIdr:number; paidIdr:number; status:string };
+export type CustomerPayment = { id:number; paymentNumber:string; invoiceNumber:string; customerName:string; paymentDate:string; amountIdr:number; reference?:string|null };
+export type ExpenseRow = { id:number; expenseNumber:string; expenseDate:string; description:string; accountName:string; amountIdr:number; status:string };
+export type Supplier = { id:number; supplierCode:string; name:string; email?:string|null; phone?:string|null };
+export type PurchaseBill = { id:number; billNumber:string; supplierName:string; billDate:string; dueDate?:string|null; description:string; totalIdr:number; paidIdr:number; status:string };
+export type SupplierPayment = { id:number; paymentNumber:string; billNumber:string; supplierName:string; paymentDate:string; amountIdr:number; reference?:string|null };
+export type InventoryItem = { id:number; itemCode:string; name:string; itemType:string; stockUom:string; defaultSalesPriceIdr:number; defaultPurchasePriceIdr:number };
+export type Warehouse = { id:number; warehouseCode:string; name:string };
+export type StockBalance = { itemId:number; itemCode:string; itemName:string; warehouseId:number; warehouseName:string; qtyMilli:number; stockValueIdr:number; averageCostIdr:number };
+export type StockMovement = { id:number; movementNumber:string; movementDate:string; itemName:string; warehouseName:string; movementType:string; qtyMilli:number; unitCostIdr:number; totalCostIdr:number; notes?:string|null };
+export type FixedAsset = { id:number; assetCode:string; assetName:string; acquisitionDate:string; acquisitionCostIdr:number; salvageValueIdr:number; usefulLifeMonths:number; accumulatedDepreciationIdr:number; bookValueIdr:number; status:string };
+export type DepreciationEntry = { id:number; assetCode:string; assetName:string; period:string; depreciationDate:string; amountIdr:number; journalEntryId:number };
+export type Employee = {
+  id:number; employeeNumber:string; fullName:string; email?:string|null; phone?:string|null;
+  department?:string|null; jobTitle?:string|null; hireDate?:string|null; employmentStatus:string; baseSalaryIdr:number;
+};
+export type PayrollRun = { id:number; period:string; runNumber:string; status:string; grossTotalIdr:number; deductionTotalIdr:number; netTotalIdr:number; paidTotalIdr:number; createdAt:string };
+export type PayrollPayment = { id:number; paymentNumber:string; period:string; paymentDate:string; amountIdr:number; reference?:string|null };
