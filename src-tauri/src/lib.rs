@@ -4,6 +4,9 @@ use serde::{Deserialize, Serialize};
 use std::{collections::HashSet, fs, path::PathBuf};
 use tauri::Manager;
 
+mod models;
+use models::*;
+
 const MIGRATION_001: &str = include_str!("../migrations/001_initial.sql");
 const MIGRATION_002: &str = include_str!("../migrations/002_seed_and_integrity.sql");
 const MIGRATION_003: &str = include_str!("../migrations/003_business_modules.sql");
@@ -96,18 +99,10 @@ fn seed_accounts(tx: &Transaction<'_>) -> rusqlite::Result<()> {
     Ok(())
 }
 
-#[derive(Serialize)]
-#[serde(rename_all="camelCase")]
-struct Account { id:i64, code:String, name:String, account_type:String, normal_balance:String }
-#[derive(Serialize)]
-#[serde(rename_all="camelCase")]
-struct MonthPoint { month:String, revenue:i64, expenses:i64 }
-#[derive(Serialize)]
-#[serde(rename_all="camelCase")]
-struct Dashboard { revenue:i64, expenses:i64, net_profit:i64, margin:f64, months:Vec<MonthPoint> }
-#[derive(Serialize)]
-#[serde(rename_all="camelCase")]
-struct ReportRow { code:String, name:String, amount:i64 }
+
+
+
+
 
 fn report_rows(conn:&Connection, sql:&str, args: impl rusqlite::Params) -> rusqlite::Result<Vec<ReportRow>> {
     let mut stmt=conn.prepare(sql)?;
@@ -178,9 +173,7 @@ fn get_balance_sheet(app:tauri::AppHandle,end_date:String)->AppResult<Vec<Report
     ORDER BY 1",params![end_date]).map_err(|e|e.to_string())
 }
 
-#[derive(Serialize)]
-#[serde(rename_all="camelCase")]
-struct JournalEntryRow { id:i64, entry_number:String, entry_date:String, memo:String, amount:i64, status:String }
+
 
 #[tauri::command]
 fn list_journal_entries(app:tauri::AppHandle,start_date:String,end_date:String)->AppResult<Vec<JournalEntryRow>>{
@@ -223,9 +216,7 @@ fn reverse_journal(app:tauri::AppHandle,entry_id:i64,reason:String)->AppResult<i
 }
 
 
-#[derive(Serialize)]
-#[serde(rename_all="camelCase")]
-struct CustomerRow { id:i64, customer_code:String, name:String, email:Option<String>, phone:Option<String>, address:Option<String> }
+
 
 #[tauri::command]
 fn list_customers(app:tauri::AppHandle)->AppResult<Vec<CustomerRow>>{
@@ -244,9 +235,7 @@ fn create_customer(app:tauri::AppHandle,name:String,email:Option<String>,phone:O
     c.execute("INSERT INTO customers(company_id,customer_code,name,email,phone,address) VALUES(1,?1,?2,?3,?4,?5)",params![code,name,email,phone,address]).map(|_|c.last_insert_rowid()).map_err(|e|e.to_string())
 }
 
-#[derive(Serialize)]
-#[serde(rename_all="camelCase")]
-struct SalesInvoiceRow { id:i64, invoice_number:String, customer_name:String, invoice_date:String, due_date:Option<String>, total_idr:i64, paid_idr:i64, status:String }
+
 
 #[tauri::command]
 fn list_sales_invoices(app:tauri::AppHandle,start_date:String,end_date:String)->AppResult<Vec<SalesInvoiceRow>>{
@@ -293,9 +282,7 @@ fn create_sales_invoice(app:tauri::AppHandle,customer_id:i64,invoice_date:String
 }
 
 
-#[derive(Serialize)]
-#[serde(rename_all="camelCase")]
-struct CustomerPaymentRow { id:i64, payment_number:String, invoice_number:String, customer_name:String, payment_date:String, amount_idr:i64, reference:Option<String> }
+
 
 #[tauri::command]
 fn list_customer_payments(app:tauri::AppHandle,start_date:String,end_date:String)->AppResult<Vec<CustomerPaymentRow>>{
@@ -339,9 +326,7 @@ fn receive_customer_payment(app:tauri::AppHandle,invoice_id:i64,payment_date:Str
 }
 
 
-#[derive(Serialize)]
-#[serde(rename_all="camelCase")]
-struct ExpenseRow { id:i64, expense_number:String, expense_date:String, description:String, account_name:String, amount_idr:i64, status:String }
+
 
 #[tauri::command]
 fn list_expenses(app:tauri::AppHandle,start_date:String,end_date:String)->AppResult<Vec<ExpenseRow>>{
@@ -377,9 +362,7 @@ fn create_and_post_expense(app:tauri::AppHandle,expense_date:String,description:
 }
 
 
-#[derive(Serialize)]
-#[serde(rename_all="camelCase")]
-struct SupplierRow { id:i64, supplier_code:String, name:String, email:Option<String>, phone:Option<String> }
+
 
 #[tauri::command]
 fn list_suppliers(app:tauri::AppHandle)->AppResult<Vec<SupplierRow>>{
@@ -397,9 +380,7 @@ fn create_supplier(app:tauri::AppHandle,name:String,email:Option<String>,phone:O
     c.execute("INSERT INTO suppliers(company_id,supplier_code,name,email,phone) VALUES(1,?1,?2,?3,?4)",params![code,name.trim(),email,phone]).map(|_|c.last_insert_rowid()).map_err(|e|e.to_string())
 }
 
-#[derive(Serialize)]
-#[serde(rename_all="camelCase")]
-struct PurchaseBillRow { id:i64, bill_number:String, supplier_name:String, bill_date:String, due_date:Option<String>, description:String, total_idr:i64, paid_idr:i64, status:String }
+
 
 #[tauri::command]
 fn list_purchase_bills(app:tauri::AppHandle,start_date:String,end_date:String)->AppResult<Vec<PurchaseBillRow>>{
@@ -438,9 +419,7 @@ fn create_purchase_bill(app:tauri::AppHandle,supplier_id:i64,bill_date:String,du
     Ok(bill_id)
 }
 
-#[derive(Serialize)]
-#[serde(rename_all="camelCase")]
-struct SupplierPaymentRow { id:i64, payment_number:String, bill_number:String, supplier_name:String, payment_date:String, amount_idr:i64, reference:Option<String> }
+
 
 #[tauri::command]
 fn list_supplier_payments(app:tauri::AppHandle,start_date:String,end_date:String)->AppResult<Vec<SupplierPaymentRow>>{
@@ -484,18 +463,10 @@ fn make_supplier_payment(app:tauri::AppHandle,bill_id:i64,payment_date:String,am
 }
 
 
-#[derive(Serialize)]
-#[serde(rename_all="camelCase")]
-struct ItemRow { id:i64, item_code:String, name:String, item_type:String, stock_uom:String, default_sales_price_idr:i64, default_purchase_price_idr:i64 }
-#[derive(Serialize)]
-#[serde(rename_all="camelCase")]
-struct WarehouseRow { id:i64, warehouse_code:String, name:String }
-#[derive(Serialize)]
-#[serde(rename_all="camelCase")]
-struct StockBalanceRow { item_id:i64, item_code:String, item_name:String, warehouse_id:i64, warehouse_name:String, qty_milli:i64, stock_value_idr:i64, average_cost_idr:i64 }
-#[derive(Serialize)]
-#[serde(rename_all="camelCase")]
-struct StockMovementRow { id:i64, movement_number:String, movement_date:String, item_name:String, warehouse_name:String, movement_type:String, qty_milli:i64, unit_cost_idr:i64, total_cost_idr:i64, notes:Option<String> }
+
+
+
+
 
 #[tauri::command]
 fn list_items(app:tauri::AppHandle)->AppResult<Vec<ItemRow>>{
@@ -583,12 +554,8 @@ fn post_stock_movement(app:tauri::AppHandle,movement_date:String,item_id:i64,war
     Ok(mid)
 }
 
-#[derive(Serialize)]
-#[serde(rename_all="camelCase")]
-struct FixedAssetRow { id:i64, asset_code:String, asset_name:String, acquisition_date:String, acquisition_cost_idr:i64, salvage_value_idr:i64, useful_life_months:i64, accumulated_depreciation_idr:i64, book_value_idr:i64, status:String }
-#[derive(Serialize)]
-#[serde(rename_all="camelCase")]
-struct DepreciationRow { id:i64, asset_code:String, asset_name:String, period:String, depreciation_date:String, amount_idr:i64, journal_entry_id:i64 }
+
+
 
 #[tauri::command]
 fn list_fixed_assets(app:tauri::AppHandle)->AppResult<Vec<FixedAssetRow>>{
@@ -660,18 +627,10 @@ fn post_monthly_depreciation(app:tauri::AppHandle,period:String)->AppResult<i64>
  Ok(posted)
 }
 
-#[derive(Serialize)]
-#[serde(rename_all="camelCase")]
-struct EmployeeRow { id:i64, employeeNumber:String, fullName:String, email:Option<String>, phone:Option<String>, department:Option<String>, jobTitle:Option<String>, hireDate:Option<String>, employmentStatus:String, baseSalaryIdr:i64 }
-#[derive(Serialize)]
-#[serde(rename_all="camelCase")]
-struct PayrollRunRow { id:i64, period:String, runNumber:String, status:String, grossTotalIdr:i64, deductionTotalIdr:i64, netTotalIdr:i64, paidTotalIdr:i64, createdAt:String }
-#[derive(Serialize)]
-#[serde(rename_all="camelCase")]
-struct PayrollPaymentRow { id:i64, paymentNumber:String, period:String, paymentDate:String, amountIdr:i64, reference:Option<String> }
-#[derive(Deserialize)]
-#[serde(rename_all="camelCase")]
-struct PayrollInput { employee_id:i64, allowance_idr:i64, deduction_idr:i64 }
+
+
+
+
 
 #[tauri::command]
 fn list_employees(app:tauri::AppHandle)->AppResult<Vec<EmployeeRow>>{
