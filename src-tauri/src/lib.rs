@@ -47,13 +47,13 @@ fn initialize(app: &tauri::AppHandle) -> Result<(), AppError> {
     conn.execute_batch(MIGRATION_006)?;
     conn.execute_batch(MIGRATION_007)?;
     conn.execute("INSERT OR IGNORE INTO companies(id,name,legal_name,base_currency) VALUES(1,'My Company','My Company','IDR')", [])?;
-    conn.execute("INSERT OR IGNORE INTO accounts(company_id,code,name,account_type,normal_balance,is_group) VALUES(1,'1600','Accumulated Depreciation','ASSET','CREDIT',0)", [])?;
     let count: i64 = conn.query_row("SELECT COUNT(*) FROM accounts WHERE company_id=1", [], |r| r.get(0))?;
     if count == 0 {
         let tx = conn.transaction()?;
         seed_accounts(&tx)?;
         tx.commit()?;
     }
+    conn.execute("INSERT OR IGNORE INTO accounts(company_id,code,name,account_type,normal_balance,is_group) VALUES(1,'1600','Accumulated Depreciation','ASSET','CREDIT',0)", [])?;
     Ok(())
 }
 fn seed_accounts(tx: &Transaction<'_>) -> rusqlite::Result<()> {
@@ -597,7 +597,7 @@ fn list_depreciation_entries(app:tauri::AppHandle)->AppResult<Vec<DepreciationRo
 }
 #[tauri::command]
 fn create_fixed_asset(app:tauri::AppHandle,asset_code:String,asset_name:String,acquisition_date:String,acquisition_cost_idr:i64,salvage_value_idr:i64,useful_life_months:i64,payment_account_id:i64)->AppResult<i64>{
- if asset_code.trim().is_empty()||asset_name.trim().is_empty()||NaiveDate::parse_from_str(&acquisition_date,"%Y-%m-%d").is_err()||acquisition_cost_idr<=0||salvage_value_idr<0||salvage_value_idr>=acquisition_cost_idr||useful_life_months<=0{return Err("Data aset tidak valid. Periksa tanggal, harga perolehan, nilai residu, dan umur manfaat.".into())}
+ if asset_code.trim().is_empty()||asset_name.trim().is_empty()||NaiveDate::parse_from_str(&acquisition_date,"%Y-%m-%d").is_err()||acquisition_cost_idr<=0||salvage_value_idr<0||salvage_value_idr>=acquisition_cost_idr||useful_life_months<=0||useful_life_months>1200{return Err("Data aset tidak valid. Periksa tanggal, harga perolehan, nilai residu, dan umur manfaat.".into())}
  let mut c=match connect(&app){Ok(v)=>v,Err(e)=>return err(e)};
  let tx=match c.transaction(){Ok(v)=>v,Err(e)=>return err(e.into())};
  let (asset_acct,dep_acct,accum_acct):(i64,i64,i64)=match tx.query_row("SELECT id,(SELECT id FROM accounts WHERE company_id=1 AND code='5900'),(SELECT id FROM accounts WHERE company_id=1 AND code='1600') FROM accounts WHERE company_id=1 AND code='1500'",[],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?))){Ok(v)=>v,Err(e)=>return err(e.into())};
