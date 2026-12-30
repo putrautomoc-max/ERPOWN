@@ -1,4 +1,4 @@
-use chrono::NaiveDate;
+use chrono::{Datelike, NaiveDate};
 use rusqlite::{params, Connection, Transaction};
 use serde::Serialize;
 use std::{fs, path::PathBuf};
@@ -618,6 +618,9 @@ fn create_fixed_asset(app:tauri::AppHandle,asset_code:String,asset_name:String,a
  Ok(id)
 }
 #[tauri::command]
+fn monthly_depreciation_amount(cost:i64,salvage:i64,life:i64,accumulated:i64)->i64{ if life<=0{return 0} let base=cost-salvage; if base<=accumulated{return 0} ((base+life/2)/life).min(base-accumulated) }
+
+#[tauri::command]
 fn post_monthly_depreciation(app:tauri::AppHandle,period:String)->AppResult<i64>{
  let first=NaiveDate::parse_from_str(&format!("{}-01",period),"%Y-%m-%d").map_err(|_|"Periode harus berformat YYYY-MM.".to_string())?;
  let next_month=if first.month()==12{NaiveDate::from_ymd_opt(first.year()+1,1,1)}else{NaiveDate::from_ymd_opt(first.year(),first.month()+1,1)}.ok_or("Periode tidak valid.")?;
@@ -632,9 +635,7 @@ fn post_monthly_depreciation(app:tauri::AppHandle,period:String)->AppResult<i64>
    if period<=acq[..7]{continue}
    let exists:i64=match tx.query_row("SELECT COUNT(*) FROM fixed_asset_depreciations WHERE company_id=1 AND asset_id=?1 AND period=?2",params![id,period],|r|r.get(0)){Ok(v)=>v,Err(e)=>return err(e.into())};
    if exists>0{continue}
-   let depreciable=cost-salvage;
-   let monthly=(depreciable+life/2)/life;
-   let amount=monthly.min(depreciable-accum);
+   let amount=monthly_depreciation_amount(cost,salvage,life,accum);
    if amount<=0{continue}
    let jseq:i64=match tx.query_row("SELECT COUNT(*)+1 FROM journal_entries WHERE company_id=1",[],|r|r.get(0)){Ok(v)=>v,Err(e)=>return err(e.into())};
    let jno=format!("JV-{:06}",jseq);
@@ -678,6 +679,20 @@ mod tests {
         seed_accounts(&tx).unwrap();
         tx.commit().unwrap();
         c
+    }
+
+    #[test]
+    fn straight_line_depreciation_respects_residual_and_final_cap() {
+        assert_eq!(monthly_depreciation_amount(1_000_000,100_000,12,0),75_000);
+        assert_eq!(monthly_depreciation_amount(1_000_000,100_000,12,890_000),10_000);
+        assert_eq!(monthly_depreciation_amount(1_000_000,100_000,12,900_000),0);
+    }
+
+    #[test]
+    fn fixed_asset_depreciation_migration_is_installed() {
+        let c=test_db();
+        let n:i64=c.query_row("SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name='fixed_asset_depreciations'",[],|r|r.get(0)).unwrap();
+        assert_eq!(n,1);
     }
 
     #[test]
