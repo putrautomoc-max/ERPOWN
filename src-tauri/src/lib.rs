@@ -11,7 +11,7 @@ const MIGRATION_004: &str = include_str!("../migrations/004_customer_payments.sq
 const MIGRATION_005: &str = include_str!("../migrations/005_supplier_payments.sql");
 const MIGRATION_006: &str = include_str!("../migrations/006_inventory.sql");
 const MIGRATION_007: &str = include_str!("../migrations/007_fixed_asset_depreciation.sql");
-const MIGRATION_008: &str = include_str!("../migrations/008_fixed_asset_acquisitions.sql");
+const MIGRATION_008: &str = include_str!("../migrations/008_fixed_asset_acquisitions.sql");\nconst MIGRATION_009: &str = include_str!("../migrations/009_payroll.sql");
 
 #[derive(Debug, thiserror::Error)]
 enum AppError {
@@ -47,7 +47,7 @@ fn initialize(app: &tauri::AppHandle) -> Result<(), AppError> {
     conn.execute_batch(MIGRATION_005)?;
     conn.execute_batch(MIGRATION_006)?;
     conn.execute_batch(MIGRATION_007)?;
-    conn.execute_batch(MIGRATION_008)?;
+    conn.execute_batch(MIGRATION_008)?;\n    conn.execute_batch(MIGRATION_009)?;
     conn.execute("INSERT OR IGNORE INTO companies(id,name,legal_name,base_currency) VALUES(1,'My Company','My Company','IDR')", [])?;
     let count: i64 = conn.query_row("SELECT COUNT(*) FROM accounts WHERE company_id=1", [], |r| r.get(0))?;
     if count == 0 {
@@ -68,7 +68,7 @@ fn seed_accounts(tx: &Transaction<'_>) -> rusqlite::Result<()> {
         ("1600","Accumulated Depreciation","ASSET","CREDIT"),
         ("2000","LIABILITIES","LIABILITY","CREDIT"),
         ("2100","Accounts Payable","LIABILITY","CREDIT"),
-        ("2200","Tax Payable","LIABILITY","CREDIT"),
+        ("2200","Tax Payable","LIABILITY","CREDIT"),\n        ("2300","Payroll Payable","LIABILITY","CREDIT"),\n        ("2400","Payroll Deductions Payable","LIABILITY","CREDIT"),
         ("3000","EQUITY","EQUITY","CREDIT"),
         ("3100","Owner's Capital","EQUITY","CREDIT"),
         ("3200","Retained Earnings","EQUITY","CREDIT"),
@@ -654,10 +654,84 @@ fn post_monthly_depreciation(app:tauri::AppHandle,period:String)->AppResult<i64>
  Ok(posted)
 }
 
+#[derive(Serialize)]
+#[serde(rename_all="camelCase")]
+struct EmployeeRow { id:i64, employeeNumber:String, fullName:String, email:Option<String>, phone:Option<String>, department:Option<String>, jobTitle:Option<String>, hireDate:Option<String>, employmentStatus:String, baseSalaryIdr:i64 }
+#[derive(Serialize)]
+#[serde(rename_all="camelCase")]
+struct PayrollRunRow { id:i64, period:String, runNumber:String, status:String, grossTotalIdr:i64, deductionTotalIdr:i64, netTotalIdr:i64, createdAt:String }
+#[derive(Deserialize)]
+#[serde(rename_all="camelCase")]
+struct PayrollInput { employee_id:i64, allowance_idr:i64, deduction_idr:i64 }
+
+#[tauri::command]
+fn list_employees(app:tauri::AppHandle)->AppResult<Vec<EmployeeRow>>{
+ let c=match connect(&app){Ok(v)=>v,Err(e)=>return err(e)};
+ let mut st=match c.prepare("SELECT id,employee_number,full_name,email,phone,department,job_title,hire_date,employment_status,base_salary_idr FROM employees WHERE company_id=1 ORDER BY employee_number"){Ok(v)=>v,Err(e)=>return err(e.into())};
+ match st.query_map([],|r|Ok(EmployeeRow{id:r.get(0)?,employeeNumber:r.get(1)?,fullName:r.get(2)?,email:r.get(3)?,phone:r.get(4)?,department:r.get(5)?,jobTitle:r.get(6)?,hireDate:r.get(7)?,employmentStatus:r.get(8)?,baseSalaryIdr:r.get(9)?})).and_then(|x|x.collect()){Ok(v)=>Ok(v),Err(e)=>err(e.into())}
+}
+#[tauri::command]
+fn create_employee(app:tauri::AppHandle,full_name:String,email:Option<String>,phone:Option<String>,department:Option<String>,job_title:Option<String>,hire_date:String,base_salary_idr:i64)->AppResult<i64>{
+ if full_name.trim().is_empty(){return Err("Nama karyawan wajib diisi.".into())}
+ if NaiveDate::parse_from_str(&hire_date,"%Y-%m-%d").is_err(){return Err("Tanggal masuk harus YYYY-MM-DD.".into())}
+ if base_salary_idr<0{return Err("Gaji pokok tidak boleh negatif.".into())}
+ let mut c=match connect(&app){Ok(v)=>v,Err(e)=>return err(e)};
+ let seq:i64=match c.query_row("SELECT COUNT(*)+1 FROM employees WHERE company_id=1",[],|r|r.get(0)){Ok(v)=>v,Err(e)=>return err(e.into())};
+ let no=format!("EMP-{seq:05}");
+ match c.execute("INSERT INTO employees(company_id,employee_number,full_name,email,phone,department,job_title,hire_date,base_salary_idr) VALUES(1,?1,?2,?3,?4,?5,?6,?7,?8)",params![no,full_name.trim(),email,phone,department,job_title,hire_date,base_salary_idr]){Ok(_)=>Ok(c.last_insert_rowid()),Err(e)=>err(e.into())}
+}
+#[tauri::command]
+fn list_payroll_runs(app:tauri::AppHandle)->AppResult<Vec<PayrollRunRow>>{
+ let c=match connect(&app){Ok(v)=>v,Err(e)=>return err(e)};
+ let mut st=match c.prepare("SELECT id,period,run_number,status,gross_total_idr,deduction_total_idr,net_total_idr,created_at FROM payroll_runs WHERE company_id=1 ORDER BY period DESC"){Ok(v)=>v,Err(e)=>return err(e.into())};
+ match st.query_map([],|r|Ok(PayrollRunRow{id:r.get(0)?,period:r.get(1)?,runNumber:r.get(2)?,status:r.get(3)?,grossTotalIdr:r.get(4)?,deductionTotalIdr:r.get(5)?,netTotalIdr:r.get(6)?,createdAt:r.get(7)?})).and_then(|x|x.collect()){Ok(v)=>Ok(v),Err(e)=>err(e.into())}
+}
+#[tauri::command]
+fn post_payroll_run(app:tauri::AppHandle,period:String,lines:Vec<PayrollInput>)->AppResult<i64>{
+ if NaiveDate::parse_from_str(&format!("{period}-01"),"%Y-%m-%d").is_err(){return Err("Periode harus YYYY-MM.".into())}
+ if lines.is_empty(){return Err("Tidak ada karyawan untuk diproses.".into())}
+ let mut c=match connect(&app){Ok(v)=>v,Err(e)=>return err(e)};
+ let tx=match c.transaction(){Ok(v)=>v,Err(e)=>return err(e.into())};
+ let mut gross=0_i64;let mut deductions=0_i64;let mut net=0_i64;let mut details=Vec::new();
+ for line in &lines {
+  if line.allowance_idr<0||line.deduction_idr<0{return Err("Tunjangan dan potongan tidak boleh negatif.".into())}
+  let emp:Option<(String,i64,String)>=match tx.query_row("SELECT full_name,base_salary_idr,employment_status FROM employees WHERE id=?1 AND company_id=1",[line.employee_id],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?))){Ok(v)=>Some(v),Err(rusqlite::Error::QueryReturnedNoRows)=>None,Err(e)=>return err(e.into())};
+  let Some((name,base,status))=emp else{return Err("Data karyawan tidak ditemukan.".into())};
+  if status!="ACTIVE"{return Err(format!("{} bukan karyawan aktif.",name).into())}
+  let g=match base.checked_add(line.allowance_idr){Some(v)=>v,None=>return Err("Nominal gaji melebihi batas.".into())};
+  if line.deduction_idr>g{return Err(format!("Potongan melebihi penghasilan: {}.",name).into())}
+  let n=g-line.deduction_idr;
+  gross+=g;deductions+=line.deduction_idr;net+=n;
+  details.push((line.employee_id,base,line.allowance_idr,line.deduction_idr,n));
+ }
+ if net<=0||gross<=0{return Err("Total gaji bersih harus lebih dari nol.".into())}
+ let exists:i64=match tx.query_row("SELECT COUNT(*) FROM payroll_runs WHERE company_id=1 AND period=?1",[&period],|r|r.get(0)){Ok(v)=>v,Err(e)=>return err(e.into())};
+ if exists>0{return Err("Payroll periode ini sudah pernah diposting.".into())}
+ let expense:i64=match tx.query_row("SELECT id FROM accounts WHERE company_id=1 AND code='5200'",[],|r|r.get(0)){Ok(v)=>v,Err(e)=>return err(e.into())};
+ let payable:i64=match tx.query_row("SELECT id FROM accounts WHERE company_id=1 AND code='2300'",[],|r|r.get(0)){Ok(v)=>v,Err(e)=>return err(e.into())};
+ let withholding:i64=match tx.query_row("SELECT id FROM accounts WHERE company_id=1 AND code='2400'",[],|r|r.get(0)){Ok(v)=>v,Err(e)=>return err(e.into())};
+ let seq:i64=match tx.query_row("SELECT COUNT(*)+1 FROM journal_entries WHERE company_id=1",[],|r|r.get(0)){Ok(v)=>v,Err(e)=>return err(e.into())};
+ let no=format!("JV-{seq:06}");
+ let entry_date=format!("{period}-{}", if NaiveDate::parse_from_str(&format!("{period}-01"),"%Y-%m-%d").unwrap().with_day(1).unwrap().month()==12 {"31"} else {"28"});
+ if let Err(e)=tx.execute("INSERT INTO journal_entries(company_id,entry_number,entry_date,memo,status) VALUES(1,?1,?2,?3,'DRAFT')",params![no,entry_date,format!("Payroll accrual {period}")]){return err(e.into())}
+ let jid=tx.last_insert_rowid();
+ if let Err(e)=tx.execute("INSERT INTO journal_lines(journal_entry_id,account_id,description,debit_idr,credit_idr) VALUES(?1,?2,'Payroll expense',?3,0)",params![jid,expense,gross]){return err(e.into())}
+ if net>0 {if let Err(e)=tx.execute("INSERT INTO journal_lines(journal_entry_id,account_id,description,debit_idr,credit_idr) VALUES(?1,?2,'Net payroll payable',0,?3)",params![jid,payable,net]){return err(e.into())}}
+ if deductions>0 {if let Err(e)=tx.execute("INSERT INTO journal_lines(journal_entry_id,account_id,description,debit_idr,credit_idr) VALUES(?1,?2,'Payroll deductions payable',0,?3)",params![jid,withholding,deductions]){return err(e.into())}}
+ if let Err(e)=tx.execute("UPDATE journal_entries SET status='POSTED',posted_at=CURRENT_TIMESTAMP WHERE id=?1",[jid]){return err(e.into())}
+ let run_no=format!("PAY-{period}");
+ if let Err(e)=tx.execute("INSERT INTO payroll_runs(company_id,period,run_number,status,gross_total_idr,deduction_total_idr,net_total_idr,journal_entry_id) VALUES(1,?1,?2,'POSTED',?3,?4,?5,?6)",params![period,run_no,gross,deductions,net,jid]){return err(e.into())}
+ let run_id=tx.last_insert_rowid();
+ for (eid,base,allow,ded,n) in details {if let Err(e)=tx.execute("INSERT INTO payroll_lines(payroll_run_id,employee_id,base_salary_idr,allowance_idr,deduction_idr,net_pay_idr) VALUES(?1,?2,?3,?4,?5,?6)",params![run_id,eid,base,allow,ded,n]){return err(e.into())}}
+ if let Err(e)=tx.execute("INSERT INTO audit_events(company_id,event_type,entity_type,entity_id,details_json) VALUES(1,'PAYROLL_POSTED','payroll_run',?1,?2)",params![run_id,serde_json::json!({"period":period,"gross":gross,"deductions":deductions,"net":net}).to_string()]){return err(e.into())}
+ if let Err(e)=tx.commit(){return err(e.into())}
+ Ok(run_id)
+}
+
 pub fn run(){
     tauri::Builder::default()
       .setup(|app| { initialize(app.handle()).map_err(|e| std::io::Error::other(e.to_string()))?; Ok(()) })
-      .invoke_handler(tauri::generate_handler![list_accounts,create_and_post_journal,get_dashboard,get_profit_loss,get_trial_balance,get_balance_sheet,list_journal_entries,get_general_ledger,reverse_journal,list_customers,create_customer,list_sales_invoices,create_sales_invoice,list_customer_payments,receive_customer_payment,list_expenses,create_and_post_expense,list_suppliers,create_supplier,list_purchase_bills,create_purchase_bill,list_supplier_payments,make_supplier_payment,list_items,create_item,list_warehouses,create_warehouse,list_stock_balances,list_stock_movements,post_stock_movement,list_fixed_assets,list_depreciation_entries,create_fixed_asset,post_monthly_depreciation])
+      .invoke_handler(tauri::generate_handler![list_accounts,create_and_post_journal,get_dashboard,get_profit_loss,get_trial_balance,get_balance_sheet,list_journal_entries,get_general_ledger,reverse_journal,list_customers,create_customer,list_sales_invoices,create_sales_invoice,list_customer_payments,receive_customer_payment,list_expenses,create_and_post_expense,list_suppliers,create_supplier,list_purchase_bills,create_purchase_bill,list_supplier_payments,make_supplier_payment,list_items,create_item,list_warehouses,create_warehouse,list_stock_balances,list_stock_movements,post_stock_movement,list_fixed_assets,list_depreciation_entries,create_fixed_asset,post_monthly_depreciation,list_employees,create_employee,list_payroll_runs,post_payroll_run])
       .run(tauri::generate_context!())
       .expect("error while running ERPOWN");
 }
@@ -675,7 +749,7 @@ mod tests {
         c.execute_batch(MIGRATION_005).unwrap();
         c.execute_batch(MIGRATION_006).unwrap();
         c.execute_batch(MIGRATION_007).unwrap();
-        c.execute_batch(MIGRATION_008).unwrap();
+        c.execute_batch(MIGRATION_008).unwrap();\n        c.execute_batch(MIGRATION_009).unwrap();
         c.execute("INSERT INTO companies(id,name,legal_name,base_currency) VALUES(1,'Test Co','Test Co','IDR')", []).unwrap();
         let tx = c.transaction().unwrap();
         seed_accounts(&tx).unwrap();
@@ -717,7 +791,7 @@ mod tests {
         c.execute_batch(MIGRATION_003).unwrap();
         c.execute_batch(MIGRATION_004).unwrap();
         let count: i64 = c.query_row("SELECT COUNT(*) FROM accounts WHERE company_id=1", [], |r| r.get(0)).unwrap();
-        assert_eq!(count, 22);
+        assert_eq!(count, 24);
         let currency: String = c.query_row("SELECT base_currency FROM companies WHERE id=1", [], |r| r.get(0)).unwrap();
         assert_eq!(currency, "IDR");
         let purchasing_tables: i64 = c.query_row("SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name IN ('suppliers','purchase_bills','supplier_payments')", [], |r| r.get(0)).unwrap();
