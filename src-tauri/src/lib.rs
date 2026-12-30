@@ -5,17 +5,9 @@ use tauri::Manager;
 
 mod models;
 use models::*;
+mod migrations;
+use migrations::*;
 
-const MIGRATION_001: &str = include_str!("../migrations/001_initial.sql");
-const MIGRATION_002: &str = include_str!("../migrations/002_seed_and_integrity.sql");
-const MIGRATION_003: &str = include_str!("../migrations/003_business_modules.sql");
-const MIGRATION_004: &str = include_str!("../migrations/004_customer_payments.sql");
-const MIGRATION_005: &str = include_str!("../migrations/005_supplier_payments.sql");
-const MIGRATION_006: &str = include_str!("../migrations/006_inventory.sql");
-const MIGRATION_007: &str = include_str!("../migrations/007_fixed_asset_depreciation.sql");
-const MIGRATION_008: &str = include_str!("../migrations/008_fixed_asset_acquisitions.sql");
-const MIGRATION_009: &str = include_str!("../migrations/009_payroll.sql");
-const MIGRATION_010: &str = include_str!("../migrations/010_payroll_payment_details.sql");
 
 #[derive(Debug, thiserror::Error)]
 enum AppError {
