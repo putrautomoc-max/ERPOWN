@@ -620,7 +620,6 @@ fn create_fixed_asset(app:tauri::AppHandle,asset_code:String,asset_name:String,a
  if let Err(e)=tx.commit(){return err(e.into())}
  Ok(id)
 }
-#[tauri::command]
 fn monthly_depreciation_amount(cost:i64,salvage:i64,life:i64,accumulated:i64)->i64{ if life<=0{return 0} let base=cost-salvage; if base<=accumulated{return 0} ((base+life/2)/life).min(base-accumulated) }
 
 #[tauri::command]
