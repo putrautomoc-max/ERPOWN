@@ -9,6 +9,7 @@ const MIGRATION_002: &str = include_str!("../migrations/002_seed_and_integrity.s
 const MIGRATION_003: &str = include_str!("../migrations/003_business_modules.sql");
 const MIGRATION_004: &str = include_str!("../migrations/004_customer_payments.sql");
 const MIGRATION_005: &str = include_str!("../migrations/005_supplier_payments.sql");
+const MIGRATION_006: &str = include_str!("../migrations/006_inventory.sql");
 
 #[derive(Debug, thiserror::Error)]
 enum AppError {
@@ -42,6 +43,7 @@ fn initialize(app: &tauri::AppHandle) -> Result<(), AppError> {
     conn.execute_batch(MIGRATION_003)?;
     conn.execute_batch(MIGRATION_004)?;
     conn.execute_batch(MIGRATION_005)?;
+    conn.execute_batch(MIGRATION_006)?;
     conn.execute("INSERT OR IGNORE INTO companies(id,name,legal_name,base_currency) VALUES(1,'My Company','My Company','IDR')", [])?;
     let count: i64 = conn.query_row("SELECT COUNT(*) FROM accounts WHERE company_id=1", [], |r| r.get(0))?;
     if count == 0 {
@@ -469,10 +471,108 @@ fn make_supplier_payment(app:tauri::AppHandle,bill_id:i64,payment_date:String,am
     Ok(journal_id)
 }
 
+
+#[derive(Serialize)]
+#[serde(rename_all="camelCase")]
+struct ItemRow { id:i64, item_code:String, name:String, item_type:String, stock_uom:String, default_sales_price_idr:i64, default_purchase_price_idr:i64 }
+#[derive(Serialize)]
+#[serde(rename_all="camelCase")]
+struct WarehouseRow { id:i64, warehouse_code:String, name:String }
+#[derive(Serialize)]
+#[serde(rename_all="camelCase")]
+struct StockBalanceRow { item_id:i64, item_code:String, item_name:String, warehouse_id:i64, warehouse_name:String, qty_milli:i64, stock_value_idr:i64, average_cost_idr:i64 }
+#[derive(Serialize)]
+#[serde(rename_all="camelCase")]
+struct StockMovementRow { id:i64, movement_number:String, movement_date:String, item_name:String, warehouse_name:String, movement_type:String, qty_milli:i64, unit_cost_idr:i64, total_cost_idr:i64, notes:Option<String> }
+
+#[tauri::command]
+fn list_items(app:tauri::AppHandle)->AppResult<Vec<ItemRow>>{
+    let c=match connect(&app){Ok(v)=>v,Err(e)=>return err(e)};
+    let mut st=match c.prepare("SELECT id,item_code,name,item_type,stock_uom,default_sales_price_idr,default_purchase_price_idr FROM items WHERE company_id=1 AND is_active=1 ORDER BY item_code"){Ok(v)=>v,Err(e)=>return err(e.into())};
+    st.query_map([],|r|Ok(ItemRow{id:r.get(0)?,item_code:r.get(1)?,name:r.get(2)?,item_type:r.get(3)?,stock_uom:r.get(4)?,default_sales_price_idr:r.get(5)?,default_purchase_price_idr:r.get(6)?})).and_then(|x|x.collect()).map_err(|e|e.to_string())
+}
+#[tauri::command]
+fn create_item(app:tauri::AppHandle,item_code:String,name:String,item_type:String,stock_uom:String,default_sales_price_idr:i64,default_purchase_price_idr:i64)->AppResult<i64>{
+    if item_code.trim().is_empty()||name.trim().is_empty()||stock_uom.trim().is_empty(){return Err("Kode, nama item, dan satuan wajib diisi.".into())}
+    if !["STOCK","SERVICE","NON_STOCK"].contains(&item_type.as_str())||default_sales_price_idr<0||default_purchase_price_idr<0{return Err("Jenis item atau harga default tidak valid.".into())}
+    let c=match connect(&app){Ok(v)=>v,Err(e)=>return err(e)};
+    c.execute("INSERT INTO items(company_id,item_code,name,item_type,stock_uom,default_sales_price_idr,default_purchase_price_idr) VALUES(1,?1,?2,?3,?4,?5,?6)",params![item_code.trim(),name.trim(),item_type,stock_uom.trim(),default_sales_price_idr,default_purchase_price_idr]).map(|_|c.last_insert_rowid()).map_err(|e|e.to_string())
+}
+#[tauri::command]
+fn list_warehouses(app:tauri::AppHandle)->AppResult<Vec<WarehouseRow>>{
+    let c=match connect(&app){Ok(v)=>v,Err(e)=>return err(e)};
+    let mut st=match c.prepare("SELECT id,warehouse_code,name FROM warehouses WHERE company_id=1 AND is_active=1 ORDER BY warehouse_code"){Ok(v)=>v,Err(e)=>return err(e.into())};
+    st.query_map([],|r|Ok(WarehouseRow{id:r.get(0)?,warehouse_code:r.get(1)?,name:r.get(2)?})).and_then(|x|x.collect()).map_err(|e|e.to_string())
+}
+#[tauri::command]
+fn create_warehouse(app:tauri::AppHandle,warehouse_code:String,name:String)->AppResult<i64>{
+    if warehouse_code.trim().is_empty()||name.trim().is_empty(){return Err("Kode dan nama gudang wajib diisi.".into())}
+    let c=match connect(&app){Ok(v)=>v,Err(e)=>return err(e)};
+    c.execute("INSERT INTO warehouses(company_id,warehouse_code,name) VALUES(1,?1,?2)",params![warehouse_code.trim(),name.trim()]).map(|_|c.last_insert_rowid()).map_err(|e|e.to_string())
+}
+#[tauri::command]
+fn list_stock_balances(app:tauri::AppHandle)->AppResult<Vec<StockBalanceRow>>{
+    let c=match connect(&app){Ok(v)=>v,Err(e)=>return err(e)};
+    let sql="SELECT i.id,i.item_code,i.name,w.id,w.name,COALESCE(SUM(sl.qty_milli),0),COALESCE(SUM((sl.qty_milli*sl.unit_cost_idr+CASE WHEN sl.qty_milli>=0 THEN 500 ELSE -500 END)/1000),0) FROM items i CROSS JOIN warehouses w LEFT JOIN stock_ledger sl ON sl.item_id=i.id AND sl.warehouse_id=w.id AND sl.company_id=1 WHERE i.company_id=1 AND w.company_id=1 AND i.is_active=1 AND w.is_active=1 AND i.item_type='STOCK' GROUP BY i.id,w.id HAVING COALESCE(SUM(sl.qty_milli),0)<>0 ORDER BY i.item_code,w.warehouse_code";
+    let mut st=match c.prepare(sql){Ok(v)=>v,Err(e)=>return err(e.into())};
+    let rows=match st.query_map([],|r|{let q:i64=r.get(5)?;let v:i64=r.get(6)?;Ok((r.get::<_,i64>(0)?,r.get::<_,String>(1)?,r.get::<_,String>(2)?,r.get::<_,i64>(3)?,r.get::<_,String>(4)?,q,v))}).and_then(|x|x.collect::<rusqlite::Result<Vec<_>>>()){Ok(v)=>v,Err(e)=>return err(e.into())};
+    Ok(rows.into_iter().map(|(item_id,item_code,item_name,warehouse_id,warehouse_name,qty_milli,stock_value_idr)|StockBalanceRow{item_id,item_code,item_name,warehouse_id,warehouse_name,qty_milli,stock_value_idr,average_cost_idr:if qty_milli==0{0}else{stock_value_idr.saturating_mul(1000)/qty_milli}}).collect())
+}
+#[tauri::command]
+fn list_stock_movements(app:tauri::AppHandle,start_date:String,end_date:String)->AppResult<Vec<StockMovementRow>>{
+    if NaiveDate::parse_from_str(&start_date,"%Y-%m-%d").is_err()||NaiveDate::parse_from_str(&end_date,"%Y-%m-%d").is_err()||start_date>end_date{return Err("Rentang tanggal tidak valid.".into())}
+    let c=match connect(&app){Ok(v)=>v,Err(e)=>return err(e)};
+    let mut st=match c.prepare("SELECT m.id,m.movement_number,m.movement_date,i.name,w.name,m.movement_type,m.qty_milli,m.unit_cost_idr,m.total_cost_idr,m.notes FROM stock_movements m JOIN items i ON i.id=m.item_id JOIN warehouses w ON w.id=m.warehouse_id WHERE m.company_id=1 AND m.movement_date BETWEEN ?1 AND ?2 ORDER BY m.movement_date DESC,m.id DESC LIMIT 500"){Ok(v)=>v,Err(e)=>return err(e.into())};
+    st.query_map(params![start_date,end_date],|r|Ok(StockMovementRow{id:r.get(0)?,movement_number:r.get(1)?,movement_date:r.get(2)?,item_name:r.get(3)?,warehouse_name:r.get(4)?,movement_type:r.get(5)?,qty_milli:r.get(6)?,unit_cost_idr:r.get(7)?,total_cost_idr:r.get(8)?,notes:r.get(9)?})).and_then(|x|x.collect()).map_err(|e|e.to_string())
+}
+#[tauri::command]
+fn post_stock_movement(app:tauri::AppHandle,movement_date:String,item_id:i64,warehouse_id:i64,movement_type:String,qty_milli:i64,unit_cost_idr:i64,counterpart_account_id:i64,notes:Option<String>)->AppResult<i64>{
+    if NaiveDate::parse_from_str(&movement_date,"%Y-%m-%d").is_err(){return Err("Tanggal pergerakan stok tidak valid.".into())}
+    if !["RECEIPT","ISSUE"].contains(&movement_type.as_str())||qty_milli<=0||unit_cost_idr<0{return Err("Jenis pergerakan, kuantitas, atau biaya tidak valid.".into())}
+    let mut c=match connect(&app){Ok(v)=>v,Err(e)=>return err(e)};
+    let tx=match c.transaction(){Ok(v)=>v,Err(e)=>return err(e.into())};
+    let item_ok:i64=match tx.query_row("SELECT COUNT(*) FROM items WHERE id=?1 AND company_id=1 AND is_active=1 AND item_type='STOCK'",[item_id],|r|r.get(0)){Ok(v)=>v,Err(e)=>return err(e.into())};
+    let wh_ok:i64=match tx.query_row("SELECT COUNT(*) FROM warehouses WHERE id=?1 AND company_id=1 AND is_active=1",[warehouse_id],|r|r.get(0)){Ok(v)=>v,Err(e)=>return err(e.into())};
+    if item_ok!=1||wh_ok!=1{return Err("Item stok atau gudang tidak valid.".into())}
+    let (item_code,item_name):(String,String)=match tx.query_row("SELECT item_code,name FROM items WHERE id=?1",[item_id],|r|Ok((r.get(0)?,r.get(1)?))){Ok(v)=>v,Err(e)=>return err(e.into())};
+    let qty_before:i64=match tx.query_row("SELECT COALESCE(SUM(qty_milli),0) FROM stock_ledger WHERE company_id=1 AND item_id=?1 AND warehouse_id=?2",params![item_id,warehouse_id],|r|r.get(0)){Ok(v)=>v,Err(e)=>return err(e.into())};
+    let total_qty:i64=match tx.query_row("SELECT COALESCE(SUM(qty_milli),0) FROM stock_ledger WHERE company_id=1 AND item_id=?1", [item_id],|r|r.get(0)){Ok(v)=>v,Err(e)=>return err(e.into())};
+    let total_value:i64=match tx.query_row("SELECT COALESCE(SUM((qty_milli*unit_cost_idr+CASE WHEN qty_milli>=0 THEN 500 ELSE -500 END)/1000),0) FROM stock_ledger WHERE company_id=1 AND item_id=?1",[item_id],|r|r.get(0)){Ok(v)=>v,Err(e)=>return err(e.into())};
+    let (unit_cost,total_cost):(i64,i64)=if movement_type=="RECEIPT" {
+        if unit_cost_idr<0{return Err("Biaya unit tidak valid.".into())}
+        (unit_cost_idr,qty_milli.checked_mul(unit_cost_idr).and_then(|v|v.checked_add(500)).ok_or("Nilai penerimaan terlalu besar.")?/1000)
+    } else {
+        if qty_milli>qty_before{return Err("Stok gudang tidak mencukupi untuk pengeluaran.".into())}
+        if total_qty<=0||total_value<0{return Err("Nilai rata-rata persediaan tidak valid.".into())}
+        let avg=total_value.checked_mul(1000).ok_or("Nilai persediaan terlalu besar.")?/total_qty;
+        (avg,qty_milli.checked_mul(avg).and_then(|v|v.checked_add(500)).ok_or("Nilai pengeluaran terlalu besar.")?/1000)
+    };
+    let acct_ok:i64=match tx.query_row("SELECT COUNT(*) FROM accounts WHERE id=?1 AND company_id=1 AND is_active=1 AND is_group=0 AND ((?2='RECEIPT' AND account_type IN ('ASSET','LIABILITY')) OR (?2='ISSUE' AND account_type='EXPENSE')) AND code<>'1300'",params![counterpart_account_id,movement_type],|r|r.get(0)){Ok(v)=>v,Err(e)=>return err(e.into())};
+    if acct_ok!=1{return Err("Akun lawan harus akun kas/pembelian untuk penerimaan atau akun beban/HPP untuk pengeluaran.".into())}
+    let inv:i64=match tx.query_row("SELECT id FROM accounts WHERE company_id=1 AND code='1300'",[],|r|r.get(0)){Ok(v)=>v,Err(e)=>return err(e.into())};
+    let seq:i64=match tx.query_row("SELECT COUNT(*)+1 FROM stock_movements WHERE company_id=1",[],|r|r.get(0)){Ok(v)=>v,Err(e)=>return err(e.into())};
+    let no=format!("STK-{:06}",seq);
+    let jseq:i64=match tx.query_row("SELECT COUNT(*)+1 FROM journal_entries WHERE company_id=1",[],|r|r.get(0)){Ok(v)=>v,Err(e)=>return err(e.into())};
+    let jno=format!("JV-{:06}",jseq);
+    if let Err(e)=tx.execute("INSERT INTO journal_entries(company_id,entry_number,entry_date,memo,status) VALUES(1,?1,?2,?3,'DRAFT')",params![jno,movement_date,format!("Stock {} {} {}",movement_type,no,item_code)]){return err(e.into())}
+    let jid=tx.last_insert_rowid();
+    let (debit,credit)=if movement_type=="RECEIPT"{(inv,counterpart_account_id)}else{(counterpart_account_id,inv)};
+    if let Err(e)=tx.execute("INSERT INTO journal_lines(journal_entry_id,account_id,description,debit_idr,credit_idr) VALUES(?1,?2,?3,?4,0)",params![jid,debit,item_name,total_cost]){return err(e.into())}
+    if let Err(e)=tx.execute("INSERT INTO journal_lines(journal_entry_id,account_id,description,debit_idr,credit_idr) VALUES(?1,?2,?3,0,?4)",params![jid,credit,item_name,total_cost]){return err(e.into())}
+    if let Err(e)=tx.execute("UPDATE journal_entries SET status='POSTED',posted_at=CURRENT_TIMESTAMP WHERE id=?1",[jid]){return err(e.into())}
+    let signed=if movement_type=="RECEIPT"{qty_milli}else{-qty_milli};
+    if let Err(e)=tx.execute("INSERT INTO stock_ledger(company_id,item_id,warehouse_id,posting_date,qty_milli,unit_cost_idr,voucher_type,voucher_id) VALUES(1,?1,?2,?3,?4,?5,'STOCK_MOVEMENT',?6)",params![item_id,warehouse_id,movement_date,signed,unit_cost,jid]){return err(e.into())}
+    if let Err(e)=tx.execute("INSERT INTO stock_movements(company_id,movement_number,movement_date,item_id,warehouse_id,movement_type,qty_milli,unit_cost_idr,total_cost_idr,counterpart_account_id,journal_entry_id,notes) VALUES(1,?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11)",params![no,movement_date,item_id,warehouse_id,movement_type,qty_milli,unit_cost,total_cost,counterpart_account_id,jid,notes]){return err(e.into())}
+    let mid=tx.last_insert_rowid();
+    if let Err(e)=tx.execute("INSERT INTO audit_events(company_id,event_type,entity_type,entity_id,details_json) VALUES(1,'STOCK_MOVEMENT_POSTED','stock_movement',?1,?2)",params![mid,serde_json::json!({"movement_number":no,"qty_milli":qty_milli,"total_cost_idr":total_cost}).to_string()]){return err(e.into())}
+    if let Err(e)=tx.commit(){return err(e.into())}
+    Ok(mid)
+}
+
 pub fn run(){
     tauri::Builder::default()
       .setup(|app| { initialize(app.handle()).map_err(|e| std::io::Error::other(e.to_string()))?; Ok(()) })
-      .invoke_handler(tauri::generate_handler![list_accounts,create_and_post_journal,get_dashboard,get_profit_loss,get_trial_balance,get_balance_sheet,list_journal_entries,get_general_ledger,reverse_journal,list_customers,create_customer,list_sales_invoices,create_sales_invoice,list_customer_payments,receive_customer_payment,list_expenses,create_and_post_expense,list_suppliers,create_supplier,list_purchase_bills,create_purchase_bill,list_supplier_payments,make_supplier_payment])
+      .invoke_handler(tauri::generate_handler![list_accounts,create_and_post_journal,get_dashboard,get_profit_loss,get_trial_balance,get_balance_sheet,list_journal_entries,get_general_ledger,reverse_journal,list_customers,create_customer,list_sales_invoices,create_sales_invoice,list_customer_payments,receive_customer_payment,list_expenses,create_and_post_expense,list_suppliers,create_supplier,list_purchase_bills,create_purchase_bill,list_supplier_payments,make_supplier_payment,list_items,create_item,list_warehouses,create_warehouse,list_stock_balances,list_stock_movements,post_stock_movement])
       .run(tauri::generate_context!())
       .expect("error while running ERPOWN");
 }
@@ -488,6 +588,7 @@ mod tests {
         c.execute_batch(MIGRATION_003).unwrap();
         c.execute_batch(MIGRATION_004).unwrap();
         c.execute_batch(MIGRATION_005).unwrap();
+        c.execute_batch(MIGRATION_006).unwrap();
         c.execute("INSERT INTO companies(id,name,legal_name,base_currency) VALUES(1,'Test Co','Test Co','IDR')", []).unwrap();
         let tx = c.transaction().unwrap();
         seed_accounts(&tx).unwrap();
