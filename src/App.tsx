@@ -19,7 +19,9 @@ type Warehouse = { id:number; warehouseCode:string; name:string };
 type StockBalance = { itemId:number; itemCode:string; itemName:string; warehouseId:number; warehouseName:string; qtyMilli:number; stockValueIdr:number; averageCostIdr:number };
 type StockMovement = { id:number; movementNumber:string; movementDate:string; itemName:string; warehouseName:string; movementType:string; qtyMilli:number; unitCostIdr:number; totalCostIdr:number; notes?:string|null };
 type FixedAsset = { id:number; assetCode:string; assetName:string; acquisitionDate:string; acquisitionCostIdr:number; salvageValueIdr:number; usefulLifeMonths:number; accumulatedDepreciationIdr:number; bookValueIdr:number; status:string };
-type DepreciationEntry = { id:number; assetCode:string; assetName:string; period:string; depreciationDate:string; amountIdr:number; journalEntryId:number };\ntype Employee = { id:number; employeeNumber:string; fullName:string; email?:string|null; phone?:string|null; department?:string|null; jobTitle?:string|null; hireDate?:string|null; employmentStatus:string; baseSalaryIdr:number };\ntype PayrollRun = { id:number; period:string; runNumber:string; status:string; grossTotalIdr:number; deductionTotalIdr:number; netTotalIdr:number; createdAt:string };
+type DepreciationEntry = { id:number; assetCode:string; assetName:string; period:string; depreciationDate:string; amountIdr:number; journalEntryId:number };
+type Employee = { id:number; employeeNumber:string; fullName:string; email?:string|null; phone?:string|null; department?:string|null; jobTitle?:string|null; hireDate?:string|null; employmentStatus:string; baseSalaryIdr:number };
+type PayrollRun = { id:number; period:string; runNumber:string; status:string; grossTotalIdr:number; deductionTotalIdr:number; netTotalIdr:number; createdAt:string };
 const money = (n: number) => new Intl.NumberFormat("id-ID", { style: "currency", currency: "IDR", maximumFractionDigits: 0 }).format(n || 0);
 const today = new Date();
 const monthStart = new Date(today.getFullYear(), today.getMonth(), 1).toISOString().slice(0,10);
@@ -115,7 +117,19 @@ export default function App() {
   const [assetSalvage, setAssetSalvage] = useState("0");
   const [assetLife, setAssetLife] = useState("60");
   const [assetPaymentAccount, setAssetPaymentAccount] = useState("");
-  const [depreciationPeriod, setDepreciationPeriod] = useState(dateEnd.slice(0,7));\n  const [employees, setEmployees] = useState<Employee[]>([]);\n  const [payrollRuns, setPayrollRuns] = useState<PayrollRun[]>([]);\n  const [showEmployeeForm, setShowEmployeeForm] = useState(false);\n  const [employeeFullName, setEmployeeFullName] = useState("");\n  const [employeeEmail, setEmployeeEmail] = useState("");\n  const [employeePhone, setEmployeePhone] = useState("");\n  const [employeeDepartment, setEmployeeDepartment] = useState("");\n  const [employeeJobTitle, setEmployeeJobTitle] = useState("");\n  const [employeeHireDate, setEmployeeHireDate] = useState(dateEnd);\n  const [employeeSalary, setEmployeeSalary] = useState("");\n  const [payrollPeriod, setPayrollPeriod] = useState(dateEnd.slice(0,7));\n  const [payrollAdjustments, setPayrollAdjustments] = useState<Record<number,{allowance:string;deduction:string}>>({});
+  const [depreciationPeriod, setDepreciationPeriod] = useState(dateEnd.slice(0,7));
+  const [employees, setEmployees] = useState<Employee[]>([]);
+  const [payrollRuns, setPayrollRuns] = useState<PayrollRun[]>([]);
+  const [showEmployeeForm, setShowEmployeeForm] = useState(false);
+  const [employeeFullName, setEmployeeFullName] = useState("");
+  const [employeeEmail, setEmployeeEmail] = useState("");
+  const [employeePhone, setEmployeePhone] = useState("");
+  const [employeeDepartment, setEmployeeDepartment] = useState("");
+  const [employeeJobTitle, setEmployeeJobTitle] = useState("");
+  const [employeeHireDate, setEmployeeHireDate] = useState(dateEnd);
+  const [employeeSalary, setEmployeeSalary] = useState("");
+  const [payrollPeriod, setPayrollPeriod] = useState(dateEnd.slice(0,7));
+  const [payrollAdjustments, setPayrollAdjustments] = useState<Record<number,{allowance:string;deduction:string}>>({});
 
   const refresh = async () => {
     setLoading(true); setMessage("");
@@ -148,7 +162,11 @@ export default function App() {
         if (!stockWarehouse && whs.length) setStockWarehouse(String(whs[0].id));
         if (!stockCounterpart && a.length) setStockCounterpart(String(a.find(x=>stockType==="RECEIPT" ? x.code==="1100" : x.code==="5100")?.id ?? a[0].id));
       }
-      if (page === "Employees & Payroll") {\n        const [es,prs] = await Promise.all([invoke<Employee[]>("list_employees"),invoke<PayrollRun[]>("list_payroll_runs")]);\n        setEmployees(es); setPayrollRuns(prs);\n      }\n      if (page === "Fixed Assets") {
+      if (page === "Employees & Payroll") {
+        const [es,prs] = await Promise.all([invoke<Employee[]>("list_employees"),invoke<PayrollRun[]>("list_payroll_runs")]);
+        setEmployees(es); setPayrollRuns(prs);
+      }
+      if (page === "Fixed Assets") {
         const [assets,depreciations] = await Promise.all([
           invoke<FixedAsset[]>("list_fixed_assets"),
           invoke<DepreciationEntry[]>("list_depreciation_entries")
@@ -182,7 +200,17 @@ export default function App() {
   useEffect(() => { void refresh(); }, [page, start, end]);
   const filteredAccounts = useMemo(() => accounts.filter(a => (a.code + " " + a.name).toLowerCase().includes(search.toLowerCase())), [accounts, search]);
 
-  const saveEmployee = async (e: React.FormEvent) => {\n    e.preventDefault();\n    try { await invoke("create_employee",{fullName:employeeFullName,email:employeeEmail||null,phone:employeePhone||null,department:employeeDepartment||null,jobTitle:employeeJobTitle||null,hireDate:employeeHireDate,baseSalaryIdr:Number(employeeSalary)}); setShowEmployeeForm(false);setEmployeeFullName("");setEmployeeSalary("");setMessage("Employee saved.");await refresh(); } catch(err){setMessage(String(err));}\n  };\n  const postPayroll = async () => {\n    const active=employees.filter(x=>x.employmentStatus==="ACTIVE");\n    if(!active.length){setMessage("No active employees to process.");return;}\n    try { await invoke("post_payroll_run",{period:payrollPeriod,lines:active.map(x=>({employeeId:x.id,allowanceIdr:Number(payrollAdjustments[x.id]?.allowance||0),deductionIdr:Number(payrollAdjustments[x.id]?.deduction||0)}))});setMessage("Payroll accrued and posted to the general ledger.");await refresh(); } catch(err){setMessage(String(err));}\n  };\n\n  const postJournal = async (e: React.FormEvent) => {
+  const saveEmployee = async (e: React.FormEvent) => {
+    e.preventDefault();
+    try { await invoke("create_employee",{fullName:employeeFullName,email:employeeEmail||null,phone:employeePhone||null,department:employeeDepartment||null,jobTitle:employeeJobTitle||null,hireDate:employeeHireDate,baseSalaryIdr:Number(employeeSalary)}); setShowEmployeeForm(false);setEmployeeFullName("");setEmployeeSalary("");setMessage("Employee saved.");await refresh(); } catch(err){setMessage(String(err));}
+  };
+  const postPayroll = async () => {
+    const active=employees.filter(x=>x.employmentStatus==="ACTIVE");
+    if(!active.length){setMessage("No active employees to process.");return;}
+    try { await invoke("post_payroll_run",{period:payrollPeriod,lines:active.map(x=>({employeeId:x.id,allowanceIdr:Number(payrollAdjustments[x.id]?.allowance||0),deductionIdr:Number(payrollAdjustments[x.id]?.deduction||0)}))});setMessage("Payroll accrued and posted to the general ledger.");await refresh(); } catch(err){setMessage(String(err));}
+  };
+
+  const postJournal = async (e: React.FormEvent) => {
     e.preventDefault();
     try {
       await invoke("create_and_post_journal", { entryDate, memo, debitAccountId: Number(debitAccount), creditAccountId: Number(creditAccount), amount: Number(amount) });
